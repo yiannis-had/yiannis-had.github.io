@@ -44,7 +44,9 @@
     update = "!git pull origin $(git rev-parse --abbrev-ref HEAD) --rebase"
     squash = "!git rebase -v -i $(git mainbranch)"
     publish = push origin HEAD --force-with-lease
-    pub = publish</pre>
+    pub = publish
+    republish = "!git add . && git commit --amend --no-edit && git publish"
+    repub = republish</pre>
             </div>
         </div>
     </body>
