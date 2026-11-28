@@ -1,39 +1,35 @@
 <!doctype html>
 <html lang="en">
-    <head>
-        <meta charset="UTF-8" />
-        <title>Setup</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <link rel="icon" type="image/svg+xml" href="../../favicon.svg" />
-        <link rel="stylesheet" href="../../styles.css" />
-        <script src="../snippet.js" defer></script>
-    </head>
-    <body class="page-config">
-        <div class="container container-wide">
-            <a href=".." class="back">&larr; back</a>
-            <h1>setup</h1>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Setup</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="../../favicon.svg" />
+    <link rel="stylesheet" href="../../styles.css" />
+    <script src="../snippet.js" defer></script>
+  </head>
+  <body class="page-config">
+    <div class="container container-wide">
+      <a href=".." class="back">&larr; back</a>
+      <h1>setup</h1>
 
-            <div class="snippet-section">
-                <div class="snippet-header">
-                    <button
-                        class="snippet-btn toggle-btn"
-                        onclick="toggleSnippet(this)"
-                        aria-label="Toggle debian.sh"
-                    >
-                        &#9654;
-                    </button>
-                    <span class="snippet-label">debian.sh</span>
-                    <button
-                        class="snippet-btn copy-btn"
-                        onclick="copySnippet(this)"
-                    >
-                        Copy
-                    </button>
-                </div>
-                <pre class="snippet-body">
+      <div class="snippet-section">
+        <div class="snippet-header">
+          <button
+            class="snippet-btn toggle-btn"
+            onclick="toggleSnippet(this)"
+            aria-label="Toggle debian.sh"
+          >
+            &#9654;
+          </button>
+          <span class="snippet-label">debian.sh</span>
+          <button class="snippet-btn copy-btn" onclick="copySnippet(this)">
+            Copy
+          </button>
+        </div>
+        <pre class="snippet-body">
 #!/usr/bin/env bash
 
-setopt interactivecomments
 set -eo pipefail
 
 # Update system and install base packages
@@ -110,7 +106,7 @@ sudo chsh -s "$(which zsh)" "$USER"
 # Ohmyzsh https://ohmyz.sh/
 RUNZSH=no sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
 
-# Ohmyzsh Plugins
+# Install custom plugins
 git clone --depth=1 https://github.com/marlonrichert/zsh-autocomplete.git "${HOME}/.oh-my-zsh/custom/plugins/zsh-autocomplete"
 git clone --depth=1 https://github.com/zsh-users/zsh-autosuggestions.git "${HOME}/.oh-my-zsh/custom/plugins/zsh-autosuggestions"
 git clone --depth=1 https://github.com/zsh-users/zsh-syntax-highlighting.git "${HOME}/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting"
@@ -118,12 +114,23 @@ git clone --depth=1 https://github.com/zsh-users/zsh-syntax-highlighting.git "${
 # Configure .zshrc
 ZSHRC_FILE="$HOME/.zshrc"
 OLD_PLUGINS="plugins=(git)"
-NEW_PLUGINS="plugins=(git sudo copyfile command-not-found docker python zsh-autocomplete zsh-autosuggestions zsh-syntax-highlighting)"
+NEW_PLUGINS="plugins=(git sudo copyfile command-not-found docker python zsh-autosuggestions zsh-syntax-highlighting)"
 
 sed -i "s/${OLD_PLUGINS}/${NEW_PLUGINS}/" "$ZSHRC_FILE"
 sed -i 's/ZSH_THEME="robbyrussell"/ZSH_THEME="agnoster"/' "$ZSHRC_FILE"
 sed -i "s/^# zstyle ':omz:update' mode auto/zstyle ':omz:update' mode auto/" "$ZSHRC_FILE"
-echo 'setopt interactivecomments' >> "$ZSHRC_FILE"
+
+sed -i '/^source \$ZSH\/oh-my-zsh.sh$/i\
+fpath=("${XDG_CACHE_HOME:-$HOME/.cache}/zsh/zasync" $fpath)\
+source "$ZSH/custom/plugins/zsh-autocomplete/zsh-autocomplete.plugin.zsh"\
+' "$ZSHRC_FILE"
+sed -i '/^source \$ZSH\/oh-my-zsh.sh$/a\
+autoload -Uz ~autocomplete/Functions/Init/.autocomplete__key-bindings\
+.autocomplete__key-bindings\
+unfunction .autocomplete__key-bindings\
+' "$ZSHRC_FILE"
+printf '%s\n' 'skip_global_compinit=1' >> "$HOME/.zshenv"
+printf '%s\n' 'setopt interactivecomments' >> "$ZSHRC_FILE"
 
 # Flatpak
 sudo apt-get install -y flatpak gnome-software-plugin-flatpak
@@ -138,27 +145,26 @@ flatpak install -y flathub com.spotify.Client
 # Librewolf https://librewolf.net/installation/debian/
 sudo apt-get update && sudo apt-get install -y extrepo
 sudo extrepo enable librewolf
-sudo apt-get update && sudo apt-get install -y librewolf</pre>
-            </div>
+sudo apt-get update && sudo apt-get install -y librewolf
 
-            <div class="snippet-section">
-                <div class="snippet-header">
-                    <button
-                        class="snippet-btn toggle-btn"
-                        onclick="toggleSnippet(this)"
-                        aria-label="Toggle macos.sh"
-                    >
-                        &#9654;
-                    </button>
-                    <span class="snippet-label">macos.sh</span>
-                    <button
-                        class="snippet-btn copy-btn"
-                        onclick="copySnippet(this)"
-                    >
-                        Copy
-                    </button>
-                </div>
-                <pre class="snippet-body">
+</pre>
+      </div>
+
+      <div class="snippet-section">
+        <div class="snippet-header">
+          <button
+            class="snippet-btn toggle-btn"
+            onclick="toggleSnippet(this)"
+            aria-label="Toggle macos.sh"
+          >
+            &#9654;
+          </button>
+          <span class="snippet-label">macos.sh</span>
+          <button class="snippet-btn copy-btn" onclick="copySnippet(this)">
+            Copy
+          </button>
+        </div>
+        <pre class="snippet-body">
 #!/usr/bin/env zsh
 
 cd "$HOME"
@@ -186,12 +192,55 @@ sudo nvram StartupMute=%01
 # Require password immediately after sleep/wake
 sudo sysadminctl -screenLock immediate -password -
 
+# Install Homebrew without confirmation prompts
+NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+
+# Configure Homebrew
+touch "$HOME/.zprofile"
+echo 'eval "$(/opt/homebrew/bin/brew shellenv zsh)"' >> "$HOME/.zprofile"
+eval "$(/opt/homebrew/bin/brew shellenv zsh)"
+
+# Install brew formulas and casks
+brew install -y fastfetch
+brew install -y ncdu
+
+brew install -y --cask iterm2
+brew install -y --cask docker
+brew install -y --cask zed
+brew install -y --cask discord
+brew install -y --cask spotify
+
+# Install Ohmyzsh https://ohmyz.sh/
+RUNZSH=no /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
+
+# Install Powerline Fonts
+git clone --depth=1 https://github.com/powerline/fonts.git
+cd fonts
+./install.sh
+cd ..
+rm -rf fonts
+
+# Install custom plugins
+git clone --depth=1 https://github.com/zsh-users/zsh-autosuggestions.git "${HOME}/.oh-my-zsh/custom/plugins/zsh-autosuggestions"
+git clone --depth=1 https://github.com/zsh-users/zsh-syntax-highlighting.git "${HOME}/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting"
+git clone --depth=1 https://github.com/marlonrichert/zsh-autocomplete.git "${HOME}/.oh-my-zsh/custom/plugins/zsh-autocomplete"
+
+# Update .zshrc configuration
+ZSHRC_FILE="$HOME/.zshrc"
+OLD_PLUGINS="plugins=(git)"
+NEW_PLUGINS="plugins=(git sudo copyfile command-not-found docker python zsh-autocomplete zsh-autosuggestions zsh-syntax-highlighting)"
+
+sed -i '' "s/${OLD_PLUGINS}/${NEW_PLUGINS}/" "$ZSHRC_FILE"
+sed -i '' 's/ZSH_THEME="robbyrussell"/ZSH_THEME="agnoster"/' "$ZSHRC_FILE"
+sed -i '' "s/^# zstyle ':omz:update' mode auto/zstyle ':omz:update' mode auto/" "$ZSHRC_FILE"
+echo 'setopt interactivecomments' >> "$ZSHRC_FILE"
+
 # Display sleep timers on battery and wall power (in minutes)
 sudo pmset -b displaysleep 5
 sudo pmset -c displaysleep 5
 
 # Battery percentage in the menu bar
-defaults -currentHost write com.apple.controlcenter.plist BatteryShowPercentage -bool true
+defaults -currentHost write com.apple.controlcenter BatteryShowPercentage -bool true
 
 # Don't write .DS_Store on USB or network volumes
 defaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true
@@ -267,7 +316,7 @@ defaults write -g AppleScrollerPagingBehavior -bool true
 
 # Keyboard sources
 defaults write com.apple.HIToolbox AppleEnabledInputSources -array \
-    '{ InputSourceKind = "Keyboard Layout"; "KeyboardLayout ID" = "-18944"; "KeyboardLayout Name" = Greek; }' \
+    '{ InputSourceKind = "Keyboard Layout"; "KeyboardLayout ID" = -18944; "KeyboardLayout Name" = Greek; }' \
     '{ Bundle ID = "com.apple.CharacterPaletteIM"; InputSourceKind = "Non Keyboard Input Method"; }' \
     '{ Bundle ID = "com.apple.PressAndHold"; InputSourceKind = "Non Keyboard Input Method"; }' \
     '{ InputSourceKind = "Keyboard Layout"; "KeyboardLayout ID" = 250; "KeyboardLayout Name" = "British-PC"; }'
@@ -305,6 +354,30 @@ defaults write com.apple.finder ShowExternalHardDrivesOnDesktop -bool true
 defaults write com.apple.finder ShowRemovableMediaOnDesktop -bool true
 defaults write -g AppleShowAllExtensions -bool true
 
+# Configure iTerm2 defaults
+GUID="11111111-1111-1111-1111-111111111111"
+
+mkdir -p "$HOME/Library/Application Support/iTerm2/DynamicProfiles"
+cat &lt;&lt;EOF > "$HOME/Library/Application Support/iTerm2/DynamicProfiles/default.json"
+{
+  "Profiles": [
+    {
+      "Name": "Custom Default",
+      "Guid": "$GUID",
+      "Rewritable": true,
+      "Prompt Before Closing 2": 0,
+      "Unlimited Scrollback": true,
+      "Normal Font": "MesloLGMDZForPowerline-Regular 12",
+      "Use Non-ASCII Font": false
+    }
+  ]
+}
+EOF
+
+defaults write com.googlecode.iterm2 PromptOnQuit -bool false
+defaults write com.googlecode.iterm2 OnlyWhenMoreTabs -bool false
+defaults write com.googlecode.iterm2 "Default Bookmark Guid" -string "$GUID"
+
 # Relaunch services so most preferences take effect immediately
 /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u || true
 killall cfprefsd || true
@@ -314,56 +387,8 @@ killall NotificationCenter || true
 killall Finder || true
 killall Dock || true
 
-# Install Homebrew without confirmation prompts
-NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-
-# Configure Homebrew
-touch "$HOME/.zprofile"
-echo 'eval "$(/opt/homebrew/bin/brew shellenv zsh)"' >> "$HOME/.zprofile"
-eval "$(/opt/homebrew/bin/brew shellenv zsh)"
-
-# Install brew formulas and casks
-brew install -y fastfetch
-brew install -y ncdu
-
-brew install -y --cask iterm2
-brew install -y --cask docker
-brew install -y --cask zed
-brew install -y --cask discord
-brew install -y --cask spotify
-
-# Install Ohmyzsh https://ohmyz.sh/
-RUNZSH=no /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
-
-# Install Powerline Fonts
-git clone --depth=1 https://github.com/powerline/fonts.git
-cd fonts
-./install.sh
-cd ..
-rm -rf fonts
-
-# Configure iTerm2 defaults
-defaults write com.googlecode.iterm2 PromptOnQuit -bool false
-defaults write com.googlecode.iterm2 OnlyWhenMoreTabs -bool false
-defaults write com.googlecode.iterm2 "Prompt Before Closing 2" -bool false
-defaults write com.googlecode.iterm2 "Unlimited Scrollback" -bool true
-defaults write com.googlecode.iterm2 "Normal Font" -string "MesloLGMDZForPowerline-Regular 12"
-
-# Install Zsh Plugins
-git clone --depth=1 https://github.com/marlonrichert/zsh-autocomplete.git "${HOME}/.oh-my-zsh/custom/plugins/zsh-autocomplete"
-git clone --depth=1 https://github.com/zsh-users/zsh-autosuggestions.git "${HOME}/.oh-my-zsh/custom/plugins/zsh-autosuggestions"
-git clone --depth=1 https://github.com/zsh-users/zsh-syntax-highlighting.git "${HOME}/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting"
-
-# Update .zshrc configuration
-ZSHRC_FILE="$HOME/.zshrc"
-OLD_PLUGINS="plugins=(git)"
-NEW_PLUGINS="plugins=(git sudo copyfile command-not-found docker python zsh-autocomplete zsh-autosuggestions zsh-syntax-highlighting)"
-
-sed -i '' "s/${OLD_PLUGINS}/${NEW_PLUGINS}/" "$ZSHRC_FILE"
-sed -i '' 's/ZSH_THEME="robbyrussell"/ZSH_THEME="agnoster"/' "$ZSHRC_FILE"
-sed -i '' "s/^# zstyle ':omz:update' mode auto/zstyle ':omz:update' mode auto/" "$ZSHRC_FILE"
-echo 'setopt interactivecomments' >> "$ZSHRC_FILE"</pre>
-            </div>
-        </div>
-    </body>
+</pre>
+      </div>
+    </div>
+  </body>
 </html>
