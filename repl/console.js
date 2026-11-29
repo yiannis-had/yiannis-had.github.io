@@ -77,6 +77,13 @@
         const promptEl = element("repl-prompt");
         const hintEl = element("repl-hint");
         const metaEl = element("repl-meta");
+        const resizeHandle = document.createElement("div");
+        resizeHandle.className = "repl-resize-handle";
+        resizeHandle.setAttribute("role", "separator");
+        resizeHandle.setAttribute("aria-orientation", "horizontal");
+        resizeHandle.setAttribute("aria-label", "Resize console output");
+        resizeHandle.title = "Drag to resize output";
+        outputEl.after(resizeHandle);
 
         const coarsePointer = global.matchMedia("(pointer: coarse)").matches;
 
@@ -92,6 +99,55 @@
         const history = [];
         let historyIndex = 0;
         let draft = "";
+        let resizeStart = null;
+
+        function outputResizeLimits() {
+            const styles = global.getComputedStyle(outputEl);
+            const min = Number.parseFloat(styles.minHeight) || 0;
+            const maxValue = Number.parseFloat(styles.maxHeight);
+            const max = Number.isFinite(maxValue)
+                ? Math.max(min, maxValue)
+                : global.innerHeight;
+            return { min, max };
+        }
+
+        function setOutputHeight(height) {
+            const { min, max } = outputResizeLimits();
+            outputEl.style.height = `${Math.round(Math.max(min, Math.min(max, height)))}px`;
+        }
+
+        resizeHandle.addEventListener("pointerdown", (event) => {
+            if (event.button !== 0 || resizeStart) {
+                return;
+            }
+            resizeStart = {
+                pointerId: event.pointerId,
+                y: event.clientY,
+                height: outputEl.getBoundingClientRect().height,
+            };
+            resizeHandle.setPointerCapture(event.pointerId);
+            replEl.classList.add("repl-resizing");
+            event.preventDefault();
+        });
+
+        resizeHandle.addEventListener("pointermove", (event) => {
+            if (!resizeStart || event.pointerId !== resizeStart.pointerId) {
+                return;
+            }
+            setOutputHeight(resizeStart.height + event.clientY - resizeStart.y);
+        });
+
+        function finishResize(event) {
+            if (!resizeStart || event.pointerId !== resizeStart.pointerId) {
+                return;
+            }
+            resizeStart = null;
+            replEl.classList.remove("repl-resizing");
+        }
+
+        resizeHandle.addEventListener("pointerup", finishResize);
+        resizeHandle.addEventListener("pointercancel", finishResize);
+        resizeHandle.addEventListener("lostpointercapture", finishResize);
 
         /* ------------------------------------------------------------------ */
         /* Output                                                              */

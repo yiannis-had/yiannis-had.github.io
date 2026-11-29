@@ -125,6 +125,8 @@
 
 .repl-output {
     height: clamp(16rem, 50vh, 30rem);
+    min-height: clamp(8rem, 25vh, 12rem);
+    max-height: 75vh;
     overflow: auto;
     overscroll-behavior: contain;
     padding: 1rem 1.1rem;
@@ -134,6 +136,37 @@
     color: var(--muted);
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+
+.repl-resize-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 1.5rem;
+    border-top: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.01);
+    cursor: ns-resize;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.repl-resize-handle::before {
+    content: "";
+    width: 2.4rem;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--border-light);
+    opacity: 0.7;
+    transition:
+        background-color 0.2s ease,
+        opacity 0.2s ease;
+}
+
+.repl-resize-handle:hover::before,
+.repl-resizing .repl-resize-handle::before {
+    background: var(--accent);
+    opacity: 1;
 }
 
 .repl-output::-webkit-scrollbar {
@@ -457,6 +490,24 @@
     .repl-input {
         font-size: 16px;
         line-height: 1.4;
+    }
+
+    .repl-resize-handle {
+        height: 1.75rem;
+    }
+}
+
+@supports (height: 100dvh) {
+    .repl-output {
+        height: clamp(16rem, 50dvh, 30rem);
+        min-height: clamp(8rem, 25dvh, 12rem);
+        max-height: 75dvh;
+    }
+
+    @media (max-width: 520px) {
+        .repl-output {
+            height: 48dvh;
+        }
     }
 }
 
