@@ -16,7 +16,14 @@
     color: var(--dim);
 }
 
+.repl-frame {
+    position: relative;
+    width: 100%;
+    min-width: 0;
+}
+
 .repl {
+    width: 100%;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: rgba(12, 13, 18, 0.72);
@@ -138,20 +145,36 @@
     scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
 }
 
-.repl-resize-handle {
+.repl-resize-handle,
+.repl-width-resize-handle {
     display: flex;
     align-items: center;
     justify-content: center;
-    height: 1.5rem;
-    border-top: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.01);
-    cursor: ns-resize;
+    border-radius: 4px;
+    background: transparent;
     touch-action: none;
     -webkit-user-select: none;
     user-select: none;
 }
 
-.repl-resize-handle::before {
+.repl-resize-handle {
+    height: 1.5rem;
+    cursor: ns-resize;
+}
+
+.repl-width-resize-handle {
+    position: absolute;
+    top: 50%;
+    right: 0;
+    z-index: 1;
+    width: 2rem;
+    height: 4rem;
+    cursor: ew-resize;
+    transform: translate(50%, -50%);
+}
+
+.repl-resize-handle::before,
+.repl-width-resize-handle::before {
     content: "";
     width: 2.4rem;
     height: 2px;
@@ -163,8 +186,20 @@
         opacity 0.2s ease;
 }
 
-.repl-resize-handle:hover::before,
-.repl-resizing .repl-resize-handle::before {
+.repl-width-resize-handle::before {
+    transform: rotate(90deg);
+}
+
+@media (hover: hover) {
+    .repl-resize-handle:hover::before,
+    .repl-width-resize-handle:hover::before {
+        background: var(--accent);
+        opacity: 1;
+    }
+}
+
+.repl-resize-handle.is-resizing::before,
+.repl-width-resize-handle.is-resizing::before {
     background: var(--accent);
     opacity: 1;
 }
@@ -313,8 +348,10 @@
     transition: background-color 0.2s ease;
 }
 
-.repl-retry:hover:not(:disabled) {
-    background: rgba(224, 122, 122, 0.1);
+@media (hover: hover) {
+    .repl-retry:hover:not(:disabled) {
+        background: rgba(224, 122, 122, 0.1);
+    }
 }
 
 .repl-retry:disabled {
@@ -388,10 +425,12 @@
         background-color 0.2s ease;
 }
 
-.repl-run:hover:not(:disabled) {
-    border-color: var(--accent);
-    background: rgba(212, 175, 55, 0.08);
-    color: var(--accent);
+@media (hover: hover) {
+    .repl-run:hover:not(:disabled) {
+        border-color: var(--accent);
+        background: rgba(212, 175, 55, 0.08);
+        color: var(--accent);
+    }
 }
 
 .repl-run:disabled {
@@ -429,8 +468,10 @@
     transition: color 0.2s ease;
 }
 
-.repl-meta a:hover {
-    color: var(--accent);
+@media (hover: hover) {
+    .repl-meta a:hover {
+        color: var(--accent);
+    }
 }
 
 .repl-sep {
@@ -493,7 +534,12 @@
     }
 
     .repl-resize-handle {
-        height: 1.75rem;
+        min-height: 44px;
+    }
+
+    .repl-width-resize-handle {
+        right: 6px;
+        width: 44px;
     }
 }
 

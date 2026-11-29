@@ -110,11 +110,13 @@ ul {
     transition-property: color, border-color, background-color, transform, box-shadow;
 }
 
-.social-links a:hover {
-    border-color: var(--accent);
-    background: rgba(212, 175, 55, 0.15);
-    transform: translateY(-2px);
-    box-shadow: 0 4px 12px rgba(212, 175, 55, 0.1);
+@media (hover: hover) {
+    .social-links a:hover {
+        border-color: var(--accent);
+        background: rgba(212, 175, 55, 0.15);
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(212, 175, 55, 0.1);
+    }
 }
 
 .social-links svg {
@@ -148,8 +150,10 @@ ul {
     transition: opacity 0.3s ease;
 }
 
-.subtle-footer a:hover {
-    opacity: 0.8;
+@media (hover: hover) {
+    .subtle-footer a:hover {
+        opacity: 0.8;
+    }
 }
 
 .page-config {
@@ -210,7 +214,14 @@ ul {
     transition: border-color 0.2s, background-color 0.2s, transform 0.2s;
 }
 
-.card-list a:hover,
+@media (hover: hover) {
+    .card-list a:hover {
+        background: rgba(18, 20, 28, 0.84);
+        border-color: var(--border-light);
+        transform: translateY(-1px);
+    }
+}
+
 .card-list a:focus-visible {
     background: rgba(18, 20, 28, 0.84);
     border-color: var(--border-light);
@@ -261,8 +272,10 @@ ul {
     transition: border-color 0.2s;
 }
 
-.snippet-btn:hover {
-    border-color: var(--accent);
+@media (hover: hover) {
+    .snippet-btn:hover {
+        border-color: var(--accent);
+    }
 }
 
 .toggle-btn {
@@ -300,7 +313,12 @@ pre {
     color: var(--muted);
 }
 
-a:hover,
+@media (hover: hover) {
+    a:hover {
+        color: var(--accent);
+    }
+}
+
 .back:focus-visible,
 .card-list a:focus-visible {
     color: var(--accent);

@@ -68,6 +68,12 @@
         };
 
         const replEl = element("repl");
+        const frameEl = document.createElement("div");
+        frameEl.className = "repl-frame";
+        replEl.parentNode.insertBefore(frameEl, replEl);
+        frameEl.appendChild(replEl);
+        const pageContainer = frameEl.parentElement;
+        const minimumPageWidth = pageContainer.getBoundingClientRect().width * 0.8;
         const outputEl = element("repl-output");
         const formEl = element("repl-form");
         const inputEl = element("repl-input");
@@ -81,9 +87,17 @@
         resizeHandle.className = "repl-resize-handle";
         resizeHandle.setAttribute("role", "separator");
         resizeHandle.setAttribute("aria-orientation", "horizontal");
-        resizeHandle.setAttribute("aria-label", "Resize console output");
-        resizeHandle.title = "Drag to resize output";
+        resizeHandle.setAttribute("aria-label", "Resize console height");
+        resizeHandle.title = "Drag to resize console height";
         outputEl.after(resizeHandle);
+
+        const widthResizeHandle = document.createElement("div");
+        widthResizeHandle.className = "repl-width-resize-handle";
+        widthResizeHandle.setAttribute("role", "separator");
+        widthResizeHandle.setAttribute("aria-orientation", "vertical");
+        widthResizeHandle.setAttribute("aria-label", "Resize console width");
+        widthResizeHandle.title = "Drag to resize console width";
+        frameEl.appendChild(widthResizeHandle);
 
         const coarsePointer = global.matchMedia("(pointer: coarse)").matches;
 
@@ -111,43 +125,97 @@
             return { min, max };
         }
 
+        function consoleWidthLimits() {
+            const container = pageContainer.getBoundingClientRect();
+            const page = global.getComputedStyle(document.body);
+            const center = container.left + container.width / 2;
+            const leftPadding = Number.parseFloat(page.paddingLeft) || 0;
+            const rightPadding = Number.parseFloat(page.paddingRight) || 0;
+            const max = Math.max(
+                0,
+                2 * Math.min(
+                    center - leftPadding,
+                    global.innerWidth - rightPadding - center,
+                ),
+            );
+            const min = Math.min(minimumPageWidth, max);
+            return { min, max };
+        }
+
         function setOutputHeight(height) {
-            const { min, max } = outputResizeLimits();
-            outputEl.style.height = `${Math.round(Math.max(min, Math.min(max, height)))}px`;
+            outputEl.style.height = `${Math.round(height)}px`;
         }
 
-        resizeHandle.addEventListener("pointerdown", (event) => {
-            if (event.button !== 0 || resizeStart) {
-                return;
-            }
-            resizeStart = {
-                pointerId: event.pointerId,
-                y: event.clientY,
-                height: outputEl.getBoundingClientRect().height,
-            };
-            resizeHandle.setPointerCapture(event.pointerId);
-            replEl.classList.add("repl-resizing");
-            event.preventDefault();
-        });
-
-        resizeHandle.addEventListener("pointermove", (event) => {
-            if (!resizeStart || event.pointerId !== resizeStart.pointerId) {
-                return;
-            }
-            setOutputHeight(resizeStart.height + event.clientY - resizeStart.y);
-        });
-
-        function finishResize(event) {
-            if (!resizeStart || event.pointerId !== resizeStart.pointerId) {
-                return;
-            }
-            resizeStart = null;
-            replEl.classList.remove("repl-resizing");
+        function setConsoleWidth(width) {
+            const value = `${Math.round(width)}px`;
+            pageContainer.style.width = value;
+            pageContainer.style.maxWidth = value;
         }
 
-        resizeHandle.addEventListener("pointerup", finishResize);
-        resizeHandle.addEventListener("pointercancel", finishResize);
-        resizeHandle.addEventListener("lostpointercapture", finishResize);
+        function bindResize(handle, coordinate, getSize, getLimits, setSize, pointerScale = 1) {
+            handle.addEventListener("pointerdown", (event) => {
+                if (event.button !== 0 || resizeStart) {
+                    return;
+                }
+                resizeStart = {
+                    handle,
+                    pointerId: event.pointerId,
+                    coordinate: event[coordinate],
+                    size: getSize(),
+                };
+                handle.setPointerCapture(event.pointerId);
+                handle.classList.add("is-resizing");
+                event.preventDefault();
+            });
+
+            handle.addEventListener("pointermove", (event) => {
+                if (
+                    !resizeStart ||
+                    resizeStart.handle !== handle ||
+                    event.pointerId !== resizeStart.pointerId
+                ) {
+                    return;
+                }
+                const { min, max } = getLimits();
+                const size =
+                    resizeStart.size +
+                    (event[coordinate] - resizeStart.coordinate) * pointerScale;
+                setSize(Math.max(min, Math.min(max, size)));
+            });
+
+            function finishResize(event) {
+                if (
+                    !resizeStart ||
+                    resizeStart.handle !== handle ||
+                    event.pointerId !== resizeStart.pointerId
+                ) {
+                    return;
+                }
+                resizeStart = null;
+                handle.classList.remove("is-resizing");
+            }
+
+            handle.addEventListener("pointerup", finishResize);
+            handle.addEventListener("pointercancel", finishResize);
+            handle.addEventListener("lostpointercapture", finishResize);
+        }
+
+        bindResize(
+            resizeHandle,
+            "clientY",
+            () => outputEl.getBoundingClientRect().height,
+            outputResizeLimits,
+            setOutputHeight,
+        );
+        // Keep the right edge under the pointer while the page stays centered.
+        bindResize(
+            widthResizeHandle,
+            "clientX",
+            () => frameEl.getBoundingClientRect().width,
+            consoleWidthLimits,
+            setConsoleWidth,
+            2,
+        );
 
         /* ------------------------------------------------------------------ */
         /* Output                                                              */
@@ -964,7 +1032,15 @@
             }
         });
 
-        global.addEventListener("resize", resizeInput);
+        global.addEventListener("resize", () => {
+            resizeInput();
+            if (!pageContainer.style.width) {
+                return;
+            }
+            const { min, max } = consoleWidthLimits();
+            const width = pageContainer.getBoundingClientRect().width;
+            setConsoleWidth(Math.max(min, Math.min(max, width)));
+        });
 
         resizeInput();
         initialise().catch(handleCommandError);
