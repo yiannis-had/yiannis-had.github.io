@@ -120,17 +120,13 @@ sed -i "s/${OLD_PLUGINS}/${NEW_PLUGINS}/" "$ZSHRC_FILE"
 sed -i 's/ZSH_THEME="robbyrussell"/ZSH_THEME="agnoster"/' "$ZSHRC_FILE"
 sed -i "s/^# zstyle ':omz:update' mode auto/zstyle ':omz:update' mode auto/" "$ZSHRC_FILE"
 
-sed -i '/^source \$ZSH\/oh-my-zsh.sh$/i\
-fpath=("${XDG_CACHE_HOME:-$HOME/.cache}/zsh/zasync" $fpath)\
-source "$ZSH/custom/plugins/zsh-autocomplete/zsh-autocomplete.plugin.zsh"\
-' "$ZSHRC_FILE"
-sed -i '/^source \$ZSH\/oh-my-zsh.sh$/a\
-autoload -Uz ~autocomplete/Functions/Init/.autocomplete__key-bindings\
-.autocomplete__key-bindings\
-unfunction .autocomplete__key-bindings\
-' "$ZSHRC_FILE"
-printf '%s\n' 'skip_global_compinit=1' >> "$HOME/.zshenv"
-printf '%s\n' 'setopt interactivecomments' >> "$ZSHRC_FILE"
+sed -i -E '/^source ["'\'']?\$ZSH\/oh-my-zsh\.sh["'\'']?$/i source "${ZSH_CUSTOM:-$ZSH/custom}/plugins/zsh-autocomplete/zsh-autocomplete.plugin.zsh"' "$ZSHRC_FILE"
+
+cat >> "$ZSHRC_FILE" &lt;&lt;'EOF'
+autoload -Uz ~autocomplete/Functions/Init/.autocomplete__key-bindings
+.autocomplete__key-bindings
+unfunction .autocomplete__key-bindings
+EOF
 
 # Flatpak
 sudo apt-get install -y flatpak gnome-software-plugin-flatpak
