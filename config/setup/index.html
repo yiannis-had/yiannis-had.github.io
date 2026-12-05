@@ -114,19 +114,11 @@ git clone --depth=1 https://github.com/zsh-users/zsh-syntax-highlighting.git "${
 # Configure .zshrc
 ZSHRC_FILE="$HOME/.zshrc"
 OLD_PLUGINS="plugins=(git)"
-NEW_PLUGINS="plugins=(git sudo copyfile command-not-found docker python zsh-autosuggestions zsh-syntax-highlighting)"
+NEW_PLUGINS="plugins=(git sudo copyfile command-not-found docker python zsh-autocomplete zsh-autosuggestions zsh-syntax-highlighting)"
 
 sed -i "s/${OLD_PLUGINS}/${NEW_PLUGINS}/" "$ZSHRC_FILE"
 sed -i 's/ZSH_THEME="robbyrussell"/ZSH_THEME="agnoster"/' "$ZSHRC_FILE"
 sed -i "s/^# zstyle ':omz:update' mode auto/zstyle ':omz:update' mode auto/" "$ZSHRC_FILE"
-
-sed -i -E '/^source ["'\'']?\$ZSH\/oh-my-zsh\.sh["'\'']?$/i source "${ZSH_CUSTOM:-$ZSH/custom}/plugins/zsh-autocomplete/zsh-autocomplete.plugin.zsh"' "$ZSHRC_FILE"
-
-cat >> "$ZSHRC_FILE" &lt;&lt;'EOF'
-autoload -Uz ~autocomplete/Functions/Init/.autocomplete__key-bindings
-.autocomplete__key-bindings
-unfunction .autocomplete__key-bindings
-EOF
 
 # Flatpak
 sudo apt-get install -y flatpak gnome-software-plugin-flatpak
