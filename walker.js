@@ -6,7 +6,7 @@
  * it jump up and onward the way it faces: the longer the hold, or the further
  * the pull, the higher it goes. The arrow keys, or a sideways swipe, turn it
  * around, in the air too. Until it first jumps or turns, a faint hint above
- * its head says how.
+ * its head says how, keeping clear of the page's own text as it follows.
  *
  * The sides and top of the window are walls. The name, the footer links and
  * the round social links are solid where they are drawn: it lands on them,
@@ -38,6 +38,11 @@
     const STEP = 2 * SCALE; // px of rise or drop walked over, and of a corner slipped past
     const TOUCH_SLOP = 16; // px a touch moves before it counts as a pull or a swipe
     const EPS = 0.01; // px of overlap ignored, so touching is not hitting
+    const HINT_GAP = 2; // px between the hint and text it avoids
+    const HINT_MARGIN = 8; // px between the hint and the side edges
+    const HINT_FOLLOW_TIME = 0.05; // seconds to ease the hint to a new height
+    const HINT_DESCENT_SPEED = 600; // px/s cap while following a drop
+    const HINT_DETOUR_SPEED = 200; // px/s while lifting over or stepping around text
 
     // Dark and muted to sit back from the page.
     const PALETTE = {
@@ -69,6 +74,13 @@
     `;
     const [names, ...sheetRows] = SHEET.trim().split("\n").map((line) => line.trim().split(/\s+/));
     const FRAMES = Object.fromEntries(names.map((name, i) => [name, sheetRows.map((row) => row[i])]));
+    // The first painted row in each frame, used to anchor the hint to the head.
+    const FRAME_TOP = Object.fromEntries(
+        Object.entries(FRAMES).map(([name, rows]) => [
+            name,
+            rows.findIndex((row) => [...row].some((code) => PALETTE[code])),
+        ]),
+    );
 
     const SPRITE_W = FRAMES.walk1[0].length;
     const SPRITE_H = FRAMES.walk1.length;
@@ -113,8 +125,10 @@
     let lastTime = null;
     let hintState = "waiting"; // then "shown" and "gone"
     let hintSize = null;
+    let hintPosition = null; // current safe label position
 
     const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
+    const spritePixel = () => pixel / dpr;
     const chord = (r, d) => Math.sqrt(Math.max(0, r * r - d * d)); // half a circle's width at d from its middle
 
     function sizeCanvas() {
@@ -253,6 +267,7 @@
                 left: glyphs[0].left,
                 right: Math.max(...glyphs.map((glyph) => glyph.right)),
                 top: Math.min(...glyphs.map((glyph) => glyph.top)),
+                bottom: Math.max(...glyphs.map((glyph) => glyph.bottom)),
                 glyphs,
                 joins: joins.filter((join) => join.right > join.left && join.bottom > join.top),
             };
@@ -324,9 +339,9 @@
         circles.forEach(resolveCircle);
     }
 
-    // Moves up or down by a little. Going down, it lands on the first thing it
-    // meets; going up, it bumps its head, unless it only clips a corner by up
-    // to STEP, which it slips past.
+    // Moves vertically by a little. Side contacts are handled by moveX; going
+    // down, it lands on text tops it crosses, and going up it bumps its head
+    // unless it clips a corner by up to STEP, which it slips past.
     function moveY(dy) {
         if (!dy) {
             return;
@@ -334,10 +349,9 @@
         const fromY = walker.y;
         walker.y += dy;
         if (dy > 0) {
-            const below = [
-                ...lines.filter((l) => fromY <= l.top + EPS && walker.y >= l.top && overlapsX(l, walker.x)),
-                ...blocksAt(walker.x, walker.y),
-            ];
+            const crossed = (shape) =>
+                fromY <= shape.top + EPS && walker.y >= shape.top && overlapsX(shape, walker.x);
+            const below = [...lines, ...blocks].filter(crossed);
             if (walker.y >= floor.top) {
                 below.push(floor);
             }
@@ -529,8 +543,226 @@
         canvas.style.transform = `translate3d(${left}px, ${top}px, 0)`;
     }
 
-    // Shows the hint on the first landing and keeps it over the walker's head.
-    function updateHint() {
+    // The hint is a small label tethered above the walker's visible head. It
+    // eases height changes, glides after large drops, and treats page text as
+    // solid: it rests against text edges, lifts over text when following
+    // sideways, and steps around a line when the walker has moved past it.
+    function hintBounds() {
+        const left = HINT_MARGIN;
+        return {
+            left,
+            right: Math.max(left, floor.right - hintSize.width - HINT_MARGIN),
+            top: 4, // a smaller inset than the sides
+        };
+    }
+
+    function hintTarget() {
+        const { left, right, top } = hintBounds();
+        const head = walker.y - (SPRITE_H - FRAME_TOP[frameName()]) * spritePixel();
+        return {
+            left: clamp(walker.x - hintSize.width / 2, left, right),
+            top: Math.max(top, head - hintSize.height - HINT_GAP),
+        };
+    }
+
+    // Page text, grown by HINT_GAP so every check below is a plain overlap.
+    function hintObstacles() {
+        return lines
+            .filter((line) => line.right > 0 && line.left < floor.right && line.bottom > 0 && line.top < floor.top)
+            .map((line) => ({
+                left: line.left - HINT_GAP,
+                right: line.right + HINT_GAP,
+                top: line.top - HINT_GAP,
+                bottom: line.bottom + HINT_GAP,
+            }));
+    }
+
+    const hintRect = ({ left, top }) => ({
+        left,
+        right: left + hintSize.width,
+        top,
+        bottom: top + hintSize.height,
+    });
+
+    const rectsOverlap = (a, b) =>
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+    function hintClearAt(position, obstacles) {
+        const bounds = hintBounds();
+        const rect = hintRect(position);
+        return (
+            position.left >= bounds.left &&
+            position.left <= bounds.right &&
+            position.top >= bounds.top &&
+            obstacles.every((line) => !rectsOverlap(rect, line))
+        );
+    }
+
+    // Finds a safe place near `position` when the hint cannot move there directly.
+    function nearestClearHint(position, obstacles) {
+        const { width, height } = hintSize;
+        const bounds = hintBounds();
+        const lefts = new Set([position.left, bounds.left, bounds.right]);
+        const tops = new Set([position.top, bounds.top]);
+
+        for (const line of obstacles) {
+            lefts.add(clamp(line.left - width, bounds.left, bounds.right));
+            lefts.add(clamp(line.right, bounds.left, bounds.right));
+            tops.add(line.top - height);
+            tops.add(line.bottom);
+        }
+
+        // Stay at or above the desired spot, so moving text cannot send the
+        // hint down past the walker.
+        let best = null;
+        let bestDistance = Infinity;
+        for (const left of lefts) {
+            for (const top of tops) {
+                if (top > position.top) {
+                    continue;
+                }
+                const candidate = { left, top };
+                if (!hintClearAt(candidate, obstacles)) {
+                    continue;
+                }
+                const distance = (left - position.left) ** 2 + (top - position.top) ** 2;
+                if (distance < bestDistance) {
+                    best = candidate;
+                    bestDistance = distance;
+                }
+            }
+        }
+        return best;
+    }
+
+    // When sideways movement is blocked, find a clear height just above the text.
+    function hintOverpass(position, target, obstacles, stop) {
+        const { width, height } = hintSize;
+        const bounds = hintBounds();
+        const movingLeft = target.left < position.left;
+        const blockers = obstacles.filter((line) => {
+            const overlapsHeight = line.bottom > position.top && line.top < position.top + height;
+            // Once the target is below the line, normal descent can pass under it.
+            const targetAboveBottom = target.top < line.bottom;
+            const edge = movingLeft ? line.right : line.left - width;
+            return overlapsHeight && targetAboveBottom && Math.abs(edge - stop) < EPS;
+        });
+        if (!blockers.length) {
+            return null;
+        }
+
+        const top = Math.min(...blockers.map((line) => line.top - height));
+        if (top < bounds.top) {
+            return null;
+        }
+        const raised = { left: position.left, top };
+        const reachable = moveHintAxis(position, raised, "y", obstacles);
+        return Math.abs(reachable.top - top) < EPS ? raised : null;
+    }
+
+    // The nearest side of a line that blocks the hint but leaves room below it.
+    function hintDetour(position, target, obstacles) {
+        const { width, height } = hintSize;
+        const bounds = hintBounds();
+        const sides = new Set();
+
+        for (const line of obstacles) {
+            const blocking =
+                position.top + height <= line.top &&
+                target.top >= line.bottom &&
+                position.left < line.right &&
+                position.left + width > line.left;
+            if (blocking) {
+                sides.add(clamp(line.left - width, bounds.left, bounds.right));
+                sides.add(clamp(line.right, bounds.left, bounds.right));
+            }
+        }
+
+        const reachable = (left) => {
+            const side = { left, top: position.top };
+            return (
+                Math.abs(moveHintAxis(position, side, "x", obstacles).left - side.left) < EPS &&
+                moveHintAxis(side, target, "y", obstacles).top > position.top
+            );
+        };
+        const candidates = [...sides].filter((left) => left !== position.left && reachable(left));
+        candidates.sort(
+            (a, b) =>
+                Math.abs(a - position.left) - Math.abs(b - position.left) ||
+                Math.abs(a - target.left) - Math.abs(b - target.left),
+        );
+        return candidates[0] ?? null;
+    }
+
+    // Moves along one axis until it reaches the target or the first text edge.
+    function moveHintAxis(position, target, axis, obstacles, maxDistance = Infinity) {
+        const horizontal = axis === "x";
+        const key = horizontal ? "left" : "top";
+        const start = position[key];
+        const end = start + clamp(target[key] - start, -maxDistance, maxDistance);
+        if (start === end) {
+            return position;
+        }
+
+        const forward = end > start;
+        const size = horizontal ? hintSize.width : hintSize.height;
+        const crossStart = horizontal ? position.top : position.left;
+        const crossSize = horizontal ? hintSize.height : hintSize.width;
+        let next = end;
+
+        for (const line of obstacles) {
+            const crossNear = horizontal ? line.top : line.left;
+            const crossFar = horizontal ? line.bottom : line.right;
+            if (crossStart + crossSize <= crossNear || crossStart >= crossFar) {
+                continue;
+            }
+
+            const near = horizontal ? line.left : line.top;
+            const far = horizontal ? line.right : line.bottom;
+            const edge = forward ? near - size : far;
+            if (forward && start <= edge && end > edge) {
+                next = Math.min(next, edge);
+            } else if (!forward && start >= edge && end < edge) {
+                next = Math.max(next, edge);
+            }
+        }
+        return { ...position, [key]: next };
+    }
+
+    // Follow height, capping large descents so the label glides down.
+    function moveHintHeight(position, target, obstacles, dt) {
+        const limit = target.top > position.top ? HINT_DESCENT_SPEED * dt : Infinity;
+        return moveHintAxis(position, target, "y", obstacles, limit);
+    }
+
+    // Move sideways first: a hint lifted over text must clear it before the
+    // normal target height pulls it back down. Then follow height, detouring
+    // only when text blocks a descent.
+    function moveHint(position, target, obstacles, dt) {
+        const horizontal = moveHintAxis(position, target, "x", obstacles);
+        if (Math.abs(horizontal.left - target.left) >= EPS) {
+            const raised = hintOverpass(position, target, obstacles, horizontal.left);
+            if (raised) {
+                return moveHintAxis(position, raised, "y", obstacles, HINT_DETOUR_SPEED * dt);
+            }
+            return moveHintHeight(horizontal, target, obstacles, dt);
+        }
+
+        const vertical = moveHintHeight(horizontal, target, obstacles, dt);
+        const blocked = vertical.top === horizontal.top && target.top !== horizontal.top;
+        if (!blocked) {
+            return vertical;
+        }
+
+        const side = hintDetour(horizontal, target, obstacles);
+        if (side !== null) {
+            const step = { left: side, top: horizontal.top };
+            return moveHintAxis(horizontal, step, "x", obstacles, HINT_DETOUR_SPEED * dt);
+        }
+        return vertical;
+    }
+
+    function updateHint(dt) {
         if (hintState === "waiting" && walker.on) {
             document.body.appendChild(hint);
             // Reading the size also applies the hidden style, so showing fades in.
@@ -539,10 +771,27 @@
             hintState = "shown";
             setTimeout(hideHint, HINT_MS);
         }
-        if (hint.isConnected) {
-            const left = clamp(walker.x - hintSize.width / 2, 8, floor.right - hintSize.width - 8);
-            const top = Math.max(4, walker.y - canvas.height / dpr - hintSize.height - 2);
-            hint.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+
+        if (!hint.isConnected) {
+            return;
+        }
+
+        const target = hintTarget();
+        const obstacles = hintObstacles();
+        if (!hintPosition || !hintClearAt(hintPosition, obstacles)) {
+            hintPosition = nearestClearHint(target, obstacles);
+        }
+        if (hintPosition) {
+            const ease = 1 - Math.exp(-dt / HINT_FOLLOW_TIME);
+            const top = hintPosition.top + (target.top - hintPosition.top) * ease;
+            const moved = moveHint(hintPosition, { ...target, top }, obstacles, dt);
+            hintPosition = hintClearAt(moved, obstacles) ? moved : nearestClearHint(moved, obstacles);
+        }
+
+        hint.style.visibility = hintPosition ? "" : "hidden";
+        if (hintPosition) {
+            const { left, top } = hintPosition;
+            hint.style.transform = `translate3d(${left}px, ${top}px, 0)`;
         }
     }
 
@@ -560,7 +809,7 @@
         lastTime = now;
         step(dt);
         render(chargeLevel(now));
-        updateHint();
+        updateHint(dt);
         requestAnimationFrame(tick);
     }
 
