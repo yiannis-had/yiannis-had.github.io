@@ -18,6 +18,8 @@
  *   meta                        footer markup
  *
  *   init(api)                   async; resolves when the runtime is ready
+ *   isIncomplete(source)        optional; true when the input needs another
+ *                               line, asked before anything is shown
  *   submit(source, api)         async; returns { incomplete?: boolean }
  *                               (api may be unused by some engines)
  *   welcome()                   array of strings or { code } parts
@@ -109,6 +111,8 @@
         let activeInitStep = null;
         let welcomeEl = null;
         let currentRun = null;
+        // Output that arrives between commands, such as from a background task.
+        let idleRun = null;
 
         const history = [];
         let historyIndex = 0;
@@ -207,13 +211,18 @@
             outputResizeLimits,
             setOutputHeight,
         );
+        // The width last dragged to, kept while the window is too narrow for it.
+        let chosenWidth = null;
         // Keep the right edge under the pointer while the page stays centered.
         bindResize(
             widthResizeHandle,
             "clientX",
             () => frameEl.getBoundingClientRect().width,
             consoleWidthLimits,
-            setConsoleWidth,
+            (width) => {
+                chosenWidth = width;
+                setConsoleWidth(width);
+            },
             2,
         );
 
@@ -228,8 +237,18 @@
             return line;
         }
 
+        // Scrolls once a frame at most: reading scrollHeight after every write
+        // lays the page out each time, which slows long output to a crawl.
+        let scrollPending = false;
         function scrollToBottom() {
-            outputEl.scrollTop = outputEl.scrollHeight;
+            if (scrollPending) {
+                return;
+            }
+            scrollPending = true;
+            global.requestAnimationFrame(() => {
+                scrollPending = false;
+                outputEl.scrollTop = outputEl.scrollHeight;
+            });
         }
 
         function appendNote(text) {
@@ -277,28 +296,58 @@
             return line;
         }
 
+        function newRun() {
+            return {
+                charCount: 0,
+                lastEl: null,
+                lastKind: null,
+                truncated: false,
+            };
+        }
+
+        // Where output goes: to the command running, or else between commands.
+        function outputRun() {
+            if (!currentRun && !idleRun) {
+                idleRun = newRun();
+            }
+            return currentRun || idleRun;
+        }
+
+        function truncate(run) {
+            // A command notes this when it finishes; output between commands
+            // has no end, so it is noted at once.
+            if (run === idleRun && !run.truncated) {
+                appendNote("[output truncated]");
+            }
+            run.truncated = true;
+        }
+
         function appendStream(text, kind) {
-            if (!text || !currentRun) {
+            if (!text) {
                 return;
             }
 
-            if (currentRun.charCount >= MAX_OUTPUT_CHARS) {
-                currentRun.truncated = true;
+            const run = outputRun();
+            if (run.charCount >= MAX_OUTPUT_CHARS) {
+                truncate(run);
                 return;
             }
-            if (currentRun.charCount + text.length > MAX_OUTPUT_CHARS) {
-                text = text.slice(0, MAX_OUTPUT_CHARS - currentRun.charCount);
-                currentRun.truncated = true;
+            const cut = run.charCount + text.length > MAX_OUTPUT_CHARS;
+            if (cut) {
+                text = text.slice(0, MAX_OUTPUT_CHARS - run.charCount);
             }
-            currentRun.charCount += text.length;
+            run.charCount += text.length;
 
-            if (!currentRun.lastEl || currentRun.lastKind !== kind) {
-                currentRun.lastEl = createLine(
+            if (!run.lastEl || run.lastKind !== kind) {
+                run.lastEl = createLine(
                     STREAM_CLASSES[kind] || STREAM_CLASSES.stdout,
                 );
-                currentRun.lastKind = kind;
+                run.lastKind = kind;
             }
-            currentRun.lastEl.appendChild(document.createTextNode(text));
+            run.lastEl.appendChild(document.createTextNode(text));
+            if (cut) {
+                truncate(run);
+            }
             scrollToBottom();
         }
 
@@ -470,10 +519,63 @@
             resizeInput();
         }
 
+        // The lines a selection touches, from the start of its first line to
+        // its end (not counting a line it only reaches the start of).
+        function selectedLines() {
+            const value = inputEl.value;
+            const start = inputEl.selectionStart;
+            const end = inputEl.selectionEnd;
+            const from = start === 0 ? 0 : value.lastIndexOf("\n", start - 1) + 1;
+            const to = end > start && value[end - 1] === "\n" ? end - 1 : end;
+            return { from, to, lines: value.slice(from, to).split("\n") };
+        }
+
+        // Tab inserts an indent at the caret, or indents every line of a
+        // selection, keeping what is selected.
+        function indentInput() {
+            const start = inputEl.selectionStart;
+            const end = inputEl.selectionEnd;
+            if (start === end) {
+                inputEl.setRangeText("    ", start, end, "end");
+                return;
+            }
+            const { from, to, lines } = selectedLines();
+            inputEl.setRangeText(
+                lines.map((line) => `    ${line}`).join("\n"),
+                from,
+                to,
+            );
+            inputEl.setSelectionRange(start + 4, end + 4 * lines.length);
+        }
+
         function dedentInput() {
             const value = inputEl.value;
             const start = inputEl.selectionStart;
             const end = inputEl.selectionEnd;
+
+            // A selection over several lines: one unit off each of them.
+            if (value.slice(start, end).includes("\n")) {
+                const { from, to, lines } = selectedLines();
+                let beforeStart = 0;
+                let removed = 0;
+                const dedented = lines.map((line, index) => {
+                    const leading = line.match(/^[ \t]+/);
+                    const width = !leading
+                        ? 0
+                        : leading[0][0] === "\t"
+                          ? 1
+                          : Math.min(4, leading[0].length);
+                    if (index === 0) {
+                        beforeStart = Math.min(width, start - from);
+                    }
+                    removed += width;
+                    return line.slice(width);
+                });
+                inputEl.setRangeText(dedented.join("\n"), from, to);
+                inputEl.setSelectionRange(start - beforeStart, end - removed);
+                return;
+            }
+
             // Explicitly handle the first line: lastIndexOf(..., -1) is a
             // needlessly subtle edge case.
             const lineStart =
@@ -699,14 +801,10 @@
 
             // Lets an engine format only as much as the console will keep.
             remainingOutput() {
-                return currentRun
-                    ? Math.max(0, MAX_OUTPUT_CHARS - currentRun.charCount)
-                    : 0;
+                return Math.max(0, MAX_OUTPUT_CHARS - outputRun().charCount);
             },
             markTruncated() {
-                if (currentRun) {
-                    currentRun.truncated = true;
-                }
+                truncate(outputRun());
             },
 
             // Both runtimes are loaded from jsDelivr; this lookup is shared.
@@ -751,6 +849,7 @@
             initLogEl = null;
             activeInitStep = null;
             welcomeEl = null;
+            idleRun = null;
             appendNote(engine.clearNote);
             inputEl.focus();
         }
@@ -768,18 +867,28 @@
                 return;
             }
 
+            // Input that only needs another line gets one, with nothing
+            // echoed to the output, not even for a moment.
+            let incomplete = false;
+            try {
+                incomplete = engine.isIncomplete?.(source) === true;
+            } catch (error) {
+                console.error(error); // and let submit() decide below
+            }
+            if (incomplete) {
+                insertNewline();
+                setContinuation(true);
+                return;
+            }
+
             busy = true;
             runButton.disabled = true;
             clearButton.disabled = true;
 
             const echo = appendEcho(source);
-            const run = {
-                charCount: 0,
-                lastEl: null,
-                lastKind: null,
-                truncated: false,
-            };
+            const run = newRun();
             currentRun = run;
+            idleRun = null; // so output after this starts a line of its own
 
             let outcome = {};
             try {
@@ -810,9 +919,11 @@
             } else {
                 dismissIntro();
                 pushHistory(source);
-                inputEl.value = "";
-                resizeInput();
-                setContinuation(false);
+                // Keep anything typed while it ran, without the command itself.
+                const typed = inputEl.value.startsWith(source)
+                    ? inputEl.value.slice(source.length).replace(/^\s*\n/, "")
+                    : inputEl.value;
+                setInputValue(typed);
                 draft = "";
                 historyIndex = history.length;
             }
@@ -914,6 +1025,7 @@
 
         promptEl.textContent = engine.prompt;
         inputEl.setAttribute("aria-label", engine.inputLabel);
+        inputEl.setAttribute("aria-describedby", hintEl.id);
         metaEl.innerHTML = engine.meta;
         hintEl.innerHTML = coarsePointer ? HINTS.coarse : HINTS.fine;
 
@@ -924,9 +1036,23 @@
             submit().catch(handleCommandError);
         });
 
+        // Tab indents, so keyboard users need a way out: Tab leaves as usual
+        // when the input is empty, or straight after Escape.
+        let tabLeaves = false;
+        inputEl.addEventListener("blur", () => {
+            tabLeaves = false;
+        });
+
         inputEl.addEventListener("keydown", (event) => {
-            if (event.isComposing) {
+            // Safari sends the Enter that ends a composition (an IME
+            // choosing characters) as keyCode 229, without isComposing.
+            if (event.isComposing || event.keyCode === 229) {
                 return;
+            }
+
+            const leave = tabLeaves;
+            if (event.key !== "Shift") {
+                tabLeaves = event.key === "Escape";
             }
 
             if (event.key === "Enter") {
@@ -969,16 +1095,14 @@
                 event.key === "ISO_Left_Tab" ||
                 event.code === "Tab"
             ) {
+                if (leave || !inputEl.value) {
+                    return;
+                }
                 event.preventDefault();
                 if (event.shiftKey) {
                     dedentInput();
                 } else {
-                    inputEl.setRangeText(
-                        "    ",
-                        inputEl.selectionStart,
-                        inputEl.selectionEnd,
-                        "end",
-                    );
+                    indentInput();
                 }
                 resizeInput();
                 return;
@@ -1034,12 +1158,11 @@
 
         global.addEventListener("resize", () => {
             resizeInput();
-            if (!pageContainer.style.width) {
+            if (chosenWidth === null) {
                 return;
             }
             const { min, max } = consoleWidthLimits();
-            const width = pageContainer.getBoundingClientRect().width;
-            setConsoleWidth(Math.max(min, Math.min(max, width)));
+            setConsoleWidth(Math.max(min, Math.min(max, chosenWidth)));
         });
 
         resizeInput();

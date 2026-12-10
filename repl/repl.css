@@ -171,6 +171,9 @@
     height: 4rem;
     cursor: ew-resize;
     transform: translate(50%, -50%);
+    /* Only the half outside the console takes the pointer, leaving the
+       output's scrollbar under the inner half usable. */
+    clip-path: inset(0 0 0 calc(50% - 2px));
 }
 
 .repl-resize-handle::before,
@@ -540,6 +543,7 @@
     .repl-width-resize-handle {
         right: 6px;
         width: 44px;
+        clip-path: none;
     }
 }
 

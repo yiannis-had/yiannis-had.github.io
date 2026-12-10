@@ -164,6 +164,10 @@ a {
     font-size: clamp(1.85rem, 6.5vw, 2.5rem);
     font-weight: 300;
     letter-spacing: 0.03em;
+    /* When the name wraps, walker.js sets the walker's height, and the lines
+       are far enough apart for it to walk along the second under the first,
+       with a little headroom: letters take up about 0.8em of a line. */
+    line-height: max(1.5em, calc(0.8em + var(--walker-height, 0px) + 4px));
     margin-bottom: 0.35rem;
     color: transparent;
     background: linear-gradient(180deg, #d8dce3, var(--muted));
@@ -216,6 +220,12 @@ ul {
     left: 0;
     z-index: 20;
     pointer-events: none;
+}
+
+/* Never blend the sprite's pixels when the canvas is scaled (fractional
+   display scaling, zoom). */
+.walker {
+    image-rendering: pixelated;
 }
 
 .walker-hint {

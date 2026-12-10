@@ -38,6 +38,21 @@
         "!", "@", "#", "?", ":",
     ]);
 
+    // Endings that look unfinished by the rules above but end a statement:
+    // `insert ... default values`, `vacuum full`, `set ... = on`,
+    // `... returning *`, and so on.
+    const COMPLETE_ENDINGS = [
+        ["default", "values"],
+        ["vacuum", "full"],
+        ["identity", "full"],
+        ["match", "full"],
+        ["=", "on"],
+        ["to", "on"],
+        ["nulls", "not", "distinct"],
+        ["returning", "*"],
+        ["unlisten", "*"],
+    ];
+
     /**
      * Scans SQL without executing it.
      *
@@ -56,9 +71,14 @@
         let lastChar = "";
         let token = "";
         let inWord = false;
+        // The last few words (in lower case) and other characters, in order.
+        let recent = [];
 
         const endWord = () => {
             inWord = false;
+        };
+        const add = (piece) => {
+            recent = [...recent.slice(-2), piece];
         };
 
         for (let i = 0; i < source.length; i += 1) {
@@ -143,6 +163,7 @@
                 lastChar = char;
                 token = "";
                 inWord = false;
+                add(char);
                 continue;
             }
 
@@ -151,10 +172,12 @@
                 lastChar = char;
                 token = "";
                 inWord = false;
+                add(char);
                 continue;
             }
 
-            if (char === "$") {
+            // A $ inside a name, as in a$b, does not start a dollar quote.
+            if (char === "$" && !/[\w$\u0080-￿]/.test(source[i - 1] || "")) {
                 const match = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(
                     source.slice(i),
                 );
@@ -165,6 +188,7 @@
                     lastChar = char;
                     token = "";
                     inWord = false;
+                    add(char);
                     continue;
                 }
             }
@@ -187,11 +211,18 @@
             lastChar = char;
 
             if (/[A-Za-z_]/.test(char)) {
-                token = inWord ? token + char : char;
+                if (inWord) {
+                    token += char;
+                    recent[recent.length - 1] = token.toLowerCase();
+                } else {
+                    token = char;
+                    add(char.toLowerCase());
+                }
                 inWord = true;
             } else {
                 token = "";
                 inWord = false;
+                add(char);
             }
         }
 
@@ -205,16 +236,24 @@
             balanced: state === "normal" && parens === 0 && brackets === 0,
             lastChar,
             lastToken: token.toLowerCase(),
+            recent,
         };
     }
 
     function needsMoreInput(source) {
-        const { balanced, lastChar, lastToken } = scanSQL(source);
+        const { balanced, lastChar, lastToken, recent } = scanSQL(source);
 
         if (!balanced) {
             return true;
         }
         if (!lastChar || lastChar === ";") {
+            return false;
+        }
+        const endsWith = (ending) =>
+            ending.every(
+                (piece, i) => recent[recent.length - ending.length + i] === piece,
+            );
+        if (COMPLETE_ENDINGS.some(endsWith)) {
             return false;
         }
         if (CONTINUATION_CHARS.has(lastChar)) {
@@ -228,6 +267,9 @@
     /* --------------------------------------------------------------------- */
 
     const NUMERIC_RE = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+    // int8, int2, int4, oid, float4 and float8: right-aligned even when a
+    // value is not written as a plain number (NaN, Infinity).
+    const NUMBER_TYPES = new Set([20, 21, 23, 26, 700, 701]);
 
     /** Width used for alignment; counted in code points, not UTF-16 units. */
     function displayWidth(text) {
@@ -303,6 +345,8 @@
 
         const rowLabel = (count) =>
             `(${count} ${count === 1 ? "row" : "rows"})`;
+        // The count of every row, also when not all of them are shown.
+        const footer = rowLabel(rows.length);
         const lineWidth = (columnWidths) =>
             columnWidths.reduce((total, width) => total + width, 0) +
             columnWidths.length * 3;
@@ -320,7 +364,7 @@
             // Header + separator + rows, plus the footer and newlines.
             const nextTotal =
                 (2 + nextCount) * lineWidth(nextWidths) +
-                displayWidth(rowLabel(nextCount)) +
+                displayWidth(footer) +
                 (nextCount + 2);
 
             if (values.length > 0 && nextTotal > maxOutputChars) {
@@ -339,6 +383,9 @@
                 }
                 seen[column] = true;
                 if (typeof value === "number" || typeof value === "bigint") {
+                    return;
+                }
+                if (NUMBER_TYPES.has(fields[column].dataTypeID)) {
                     return;
                 }
                 if (typeof value === "string" && NUMERIC_RE.test(value)) {
@@ -369,13 +416,16 @@
         for (const row of values) {
             output.push(line(row));
         }
-        output.push(rowLabel(values.length));
+        output.push(footer);
 
         return { text: output.join("\n"), truncated };
     }
 
     /** psql-style command tag for statements that do not return rows. */
     function formatCommandTag(result) {
+        if (typeof result.tag === "string") {
+            return result.tag; // as Postgres sent it, such as "CREATE TABLE"
+        }
         const command =
             typeof result.command === "string"
                 ? result.command.toUpperCase()
@@ -516,33 +566,79 @@
         };
     }
 
+    /**
+     * Writes a result set as a psql-style block. Returns false when the
+     * output budget has run out, so nothing more should be written.
+     */
+    function writeResult(api, result) {
+        if (api.remainingOutput() <= 0) {
+            api.markTruncated();
+            return false;
+        }
+
+        const { text, truncated } = formatResult(
+            result,
+            api.remainingOutput(),
+        );
+        if (text) {
+            api.write(`${text}\n`, "stdout");
+        }
+        if (truncated) {
+            api.markTruncated();
+            return false;
+        }
+        return true;
+    }
+
     /** Writes each result set as a psql-style block. */
     function writeResults(api, results) {
         for (const result of results) {
-            if (api.remainingOutput() <= 0) {
-                api.markTruncated();
-                return;
-            }
-
-            const { text, truncated } = formatResult(
-                result,
-                api.remainingOutput(),
-            );
-            if (text) {
-                api.write(`${text}\n`, "stdout");
-            }
-            if (truncated) {
-                api.markTruncated();
+            if (!writeResult(api, result)) {
                 return;
             }
         }
     }
 
+    /**
+     * Runs SQL as psql shows it: results, notices and an error in the order
+     * Postgres sends them, values in Postgres's own text (dates in the
+     * session's time zone, BC dates, arrays, json), and whole command tags.
+     */
     async function runSQL(sql, api) {
+        let messages;
         try {
-            writeResults(api, await runtime.exec(sql, queryOptions(api)));
+            ({ messages } = await runtime.execProtocol(
+                loader.protocol.serialize.query(sql),
+                { throwOnError: false },
+            ));
         } catch (error) {
             api.write(formatError(error), "stderr");
+            return;
+        }
+
+        let result = null; // the statement whose rows are arriving
+        for (const message of messages) {
+            switch (message.name) {
+                case "rowDescription":
+                    result = { fields: message.fields, rows: [] };
+                    break;
+                case "dataRow":
+                    result?.rows.push(message.fields);
+                    break;
+                case "commandComplete":
+                    if (!writeResult(api, { ...result, tag: message.text })) {
+                        return;
+                    }
+                    result = null;
+                    break;
+                case "notice":
+                    streamNotice(api, message);
+                    break;
+                case "error":
+                    api.write(formatError(message), "stderr");
+                    result = null;
+                    break;
+            }
         }
     }
 
@@ -849,6 +945,10 @@
                 }
                 throw error;
             }
+        },
+
+        isIncomplete(source) {
+            return !source.trim().startsWith("\\") && needsMoreInput(source);
         },
 
         async submit(source, api) {

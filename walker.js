@@ -10,10 +10,11 @@
  *
  * The sides and top of the window are walls. The name, the footer links and
  * the round social links are solid where they are drawn: it lands on them,
- * walks along and off them, bumps its head on them and bounces off them, and
- * rides along when the page moves under it. Only its body is solid, not its
- * arms, and it takes small steps and clipped corners in its stride, so
- * nothing that visibly misses it can stop it.
+ * walks along and off them, up and down over the ink of their letters,
+ * bumps its head on them and bounces off them, and rides along when the page
+ * moves under it. Only its body is solid, not its arms, and it takes small
+ * steps and clipped corners in its stride, so nothing that visibly misses it
+ * can stop it.
  */
 (function () {
     "use strict";
@@ -36,6 +37,7 @@
     const BUMP_BOUNCE = 0.2; // share of upward speed kept, heading down, after a bump
     const CROWN = 0.6; // share of a round link's radius, either side of its top, that can be stood on
     const STEP = 2 * SCALE; // px of rise or drop walked over, and of a corner slipped past
+    const CLIMB = 2; // px risen or dropped per px walked, between letters of different heights
     const TOUCH_SLOP = 16; // px a touch moves before it counts as a pull or a swipe
     const EPS = 0.01; // px of overlap ignored, so touching is not hitting
     const HINT_GAP = 2; // px between the hint and text it avoids
@@ -70,7 +72,7 @@
         ..PPP..  ..PPP..  STTTTTS  ..PPP..
         ..P.P..  .PP.PP.  .PPPPP.  .P...P.
         ..P.P..  .P...P.  .P...P.  .P...P.
-        ..BBBB.  BB...BB  .BB..BB  .B...B.
+        ..BBBB.  .BB..BB  .BB..BB  .B...B.
     `;
     const [names, ...sheetRows] = SHEET.trim().split("\n").map((line) => line.trim().split(/\s+/));
     const FRAMES = Object.fromEntries(names.map((name, i) => [name, sheetRows.map((row) => row[i])]));
@@ -87,9 +89,11 @@
     // The canvas also holds the charge bar above the head, a column wider each side.
     const GRID_W = SPRITE_W + 2;
     const GRID_H = SPRITE_H + 3;
-    const HALF_WIDTH = (SPRITE_W * SCALE) / 2;
-    const HIT = HALF_WIDTH - SCALE; // half the body's width: the arms reaching out are not solid
-    const HEIGHT = SPRITE_H * SCALE;
+    // The walker is solid as big as it is drawn, which with fractional display
+    // scaling is a little more or less than SCALE gives: sizeCanvas sets these.
+    let HALF_WIDTH = (SPRITE_W * SCALE) / 2;
+    let HIT = HALF_WIDTH - SCALE; // half the body's width: the arms reaching out are not solid
+    let HEIGHT = SPRITE_H * SCALE;
 
     const canvas = document.createElement("canvas");
     canvas.className = "walker";
@@ -106,6 +110,8 @@
     const textSolids = [heading, ...document.querySelectorAll(".subtle-footer a")];
     const roundSolids = [...document.querySelectorAll(".social-links a")];
     const textProbe = document.createElement("canvas").getContext("2d");
+    const inkProbe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    const inkCache = new Map();
     const range = document.createRange();
     const marker = document.createElement("span");
     marker.style.cssText = "display: inline-block; width: 0; height: 0";
@@ -114,7 +120,7 @@
     // `on` is what the walker stands on, or null in the air.
     const walker = { x: 0, y: 0, vx: 0, vy: 0, facing: 1, on: null, pause: 0 };
     const floor = { left: 0, right: 0, top: 0 }; // the bottom of the window
-    let lines = []; // the top of each line of text, landed on from above
+    let lines = []; // each line of text, walked along over the tops of its letters
     let blocks = []; // the ink of each letter and the gaps between, solid from every side
     let circles = []; // the round links, solid, and stood on near the top
     let layout = ""; // where the page was when last measured
@@ -139,6 +145,9 @@
         canvas.height = GRID_H * pixel;
         canvas.style.width = `${canvas.width / dpr}px`;
         canvas.style.height = `${canvas.height / dpr}px`;
+        HALF_WIDTH = (SPRITE_W * spritePixel()) / 2;
+        HIT = HALF_WIDTH - spritePixel();
+        HEIGHT = SPRITE_H * spritePixel();
     }
 
     // Measures the page again whenever it has moved since last time (a resize,
@@ -151,6 +160,11 @@
         if (now === layout) {
             return;
         }
+        // A new window size can leave the hint somewhere it cannot get out of,
+        // such as under text or off the bottom: place it afresh.
+        if (!layout.startsWith(`${innerWidth},${innerHeight},${devicePixelRatio},`)) {
+            hintPosition = null;
+        }
         layout = now;
         const restore = footing();
         sizeCanvas();
@@ -158,8 +172,9 @@
         restore?.();
         walker.y = Math.min(walker.y, floor.top);
         keepInside();
-        // Lift it out of anything that moved into it, onto the top.
-        for (let tops = topsAt(walker.x, walker.y); tops.length; tops = topsAt(walker.x, walker.y)) {
+        // Lift it out of anything that moved into it, onto the top: of the
+        // letters, if it is a line of text.
+        for (let tops = liftsAt(walker.x, walker.y); tops.length; tops = liftsAt(walker.x, walker.y)) {
             walker.y = Math.min(...tops);
         }
         if (walker.on) {
@@ -169,21 +184,32 @@
 
     // Remembers where the walker stands on the floor, round link or letter under
     // it, and returns how to put it back there once the page is measured again.
+    // A letter is found again by its place in the text, which a rewrap keeps.
     function footing() {
         let shape = walker.on;
-        if (shape?.glyphs) {
-            const off = (glyph) => Math.abs((glyph.left + glyph.right) / 2 - walker.x);
-            shape = shape.glyphs.reduce((a, b) => (off(b) < off(a) ? b : a));
-        }
-        const index = solids().indexOf(shape);
-        if (index < 0) {
+        if (!shape) {
             return null;
+        }
+        shape = shape.glyph ?? shape; // a strip of a letter is that letter
+        // On a line, or the gap between two letters: the nearest letter in that line.
+        const line = shape.glyphs ? shape : lines.find((l) => l.joins.includes(shape));
+        if (line) {
+            const off = (glyph) => Math.abs((glyph.left + glyph.right) / 2 - walker.x);
+            shape = line.glyphs.reduce((a, b) => (off(b) < off(a) ? b : a));
+        }
+        let find = () => floor;
+        if (shape.r) {
+            const index = circles.indexOf(shape);
+            find = () => circles[index];
+        } else if (shape !== floor) {
+            const index = letters().indexOf(shape);
+            find = () => letters()[index];
         }
         const box = boxOf(shape);
         const along = (walker.x - box.left) / box.size;
         const above = (box.top - walker.y) / box.size;
         return () => {
-            const moved = solids()[index];
+            const moved = find();
             if (moved) {
                 const next = boxOf(moved);
                 walker.x = next.left + along * next.size;
@@ -192,7 +218,7 @@
         };
     }
 
-    const solids = () => [floor, ...blocks, ...circles];
+    const letters = () => lines.flatMap((line) => line.glyphs); // in text order, however it wraps
     const boxOf = (shape) =>
         shape.r
             ? { left: shape.cx - shape.r, top: shape.cy - shape.r, size: 2 * shape.r }
@@ -200,8 +226,16 @@
 
     function measureShapes() {
         Object.assign(floor, { right: innerWidth, top: innerHeight });
-        lines = textSolids.flatMap(measureLines);
-        blocks = lines.flatMap((line) => [...line.glyphs, ...line.joins]);
+        // When the name wraps, its lines are spaced for the walker to walk
+        // under the first (styles.css), which moves them: so set that first.
+        let name = measureLines(heading);
+        const room = name.length > 1 ? `${HEIGHT}px` : "";
+        if (heading.style.getPropertyValue("--walker-height") !== room) {
+            heading.style.setProperty("--walker-height", room);
+            name = measureLines(heading);
+        }
+        lines = [...name, ...textSolids.slice(1).flatMap(measureLines)];
+        blocks = lines.flatMap((line) => line.blocks);
         circles = roundSolids.map((link) => {
             const rect = link.getBoundingClientRect();
             return { cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2, r: rect.width / 2 };
@@ -239,39 +273,158 @@
         const baseline = marker.getBoundingClientRect().bottom - letters[0].rect.top;
         marker.remove();
 
+        // Text is drawn on a whole device pixel, and at small sizes the font
+        // fits its letters' heights to the pixels, which can make them most of
+        // a pixel taller: so their heights are found by drawing them the same
+        // way, at their size in device pixels. On the footer's tiny letters
+        // that is the difference between standing on them and in them.
+        const size = parseFloat(style.fontSize);
+        const drawnFont = `${style.fontStyle} ${style.fontWeight} ${size * dpr}px ${style.fontFamily}`;
         const rows = new Map();
         for (const { char, rect } of letters) {
             const ink = textProbe.measureText(char);
-            const y = rect.top + baseline;
+            const y = Math.round((rect.top + baseline) * dpr) / dpr;
+            const drawn = inkRows(char, drawnFont);
+            const first = drawn[0];
+            const last = drawn[drawn.length - 1];
             const glyph = {
                 left: rect.left - ink.actualBoundingBoxLeft * scale,
                 right: rect.left + ink.actualBoundingBoxRight * scale,
-                top: y - ink.actualBoundingBoxAscent * scale,
-                bottom: y + ink.actualBoundingBoxDescent * scale,
+                // Down from the top row, and up from the bottom one, as far as they are inked.
+                top: first ? y + (first.y + 1 - first.cover) / dpr : y - ink.actualBoundingBoxAscent * scale,
+                bottom: last ? y + (last.y + last.cover) / dpr : y + ink.actualBoundingBoxDescent * scale,
             };
             const row = Math.round(rect.top);
-            rows.set(row, [...(rows.get(row) ?? []), glyph]);
+            rows.set(row, [...(rows.get(row) ?? []), { glyph, x: rect.left, y, drawn }]);
         }
-        return [...rows.values()].map((glyphs) => {
-            glyphs.sort((a, b) => a.left - b.left);
-            // The gap between each pair of neighbouring letters is solid too, as
-            // high as both letters reach, so that nothing gets up through it
-            // however widely the font in use spaces them.
-            const joins = glyphs.slice(1).map((glyph, i) => ({
-                left: glyphs[i].right,
-                right: glyph.left,
-                top: Math.max(glyphs[i].top, glyph.top),
-                bottom: Math.min(glyphs[i].bottom, glyph.bottom),
-            }));
+        return [...rows.values()].map((placed) => {
+            placed.sort((a, b) => a.glyph.left - b.glyph.left);
+            const glyphs = placed.map(({ glyph }) => glyph);
+            // Each letter is solid only where it is inked, so that it walks
+            // on the ink under its feet: down onto a lower part of a letter,
+            // a little way into a gap open at the top, and in under a part
+            // that reaches out, as far as the ink below it.
+            const shapes = placed.map(strips);
+            // The gap between each pair of neighbouring letters is solid too, up
+            // to where the lower of their facing sides is inked, so that nothing
+            // gets up through it however widely the font in use spaces them.
+            const joins = glyphs
+                .slice(1)
+                .map((glyph, i) => ({
+                    left: glyphs[i].right,
+                    right: glyph.left,
+                    top: Math.max(sideTop(shapes[i], 1), sideTop(shapes[i + 1], -1)),
+                    bottom: Math.min(glyphs[i].bottom, glyph.bottom),
+                }))
+                .filter((join) => join.right > join.left && join.bottom > join.top);
+            const solids = shapes.flat();
             return {
                 left: glyphs[0].left,
                 right: Math.max(...glyphs.map((glyph) => glyph.right)),
                 top: Math.min(...glyphs.map((glyph) => glyph.top)),
                 bottom: Math.max(...glyphs.map((glyph) => glyph.bottom)),
                 glyphs,
-                joins: joins.filter((join) => join.right > join.left && join.bottom > join.top),
+                joins,
+                blocks: [...solids, ...joins],
             };
         });
+    }
+
+    // How high a letter's strips reach at its right side (1) or left (-1):
+    // the top of those within a pixel of its furthest ink that way.
+    function sideTop(shape, side) {
+        const edge = Math.max(...shape.map((strip) => (side > 0 ? strip.right : -strip.left)));
+        const near = shape.filter((strip) => (side > 0 ? strip.right : -strip.left) >= edge - 1);
+        return Math.min(...near.map((strip) => strip.top));
+    }
+
+    // A letter cut across into strips as it is drawn: one for each stretch of
+    // ink in its rows of device pixels, so that gaps between its strokes are
+    // open. Stretches one under another that differ by less than a pixel make
+    // one strip.
+    function strips({ glyph, x, y, drawn }) {
+        const result = [];
+        const firsts = new Map(); // each strip's first stretch
+        let above = []; // the strips that reach the row being cut
+        for (const row of drawn) {
+            const top = Math.max(glyph.top, y + row.y / dpr);
+            const bottom = Math.min(glyph.bottom, y + (row.y + 1) / dpr);
+            const reaching = [];
+            for (const [from, to] of row.runs) {
+                const left = Math.max(glyph.left, x + from / dpr);
+                const right = Math.min(glyph.right, x + to / dpr);
+                if (bottom <= top || right <= left) {
+                    continue;
+                }
+                const strip = above.find(
+                    (s) =>
+                        !reaching.includes(s) &&
+                        Math.abs(top - s.bottom) < EPS &&
+                        Math.abs(left - firsts.get(s).left) < 1 &&
+                        Math.abs(right - firsts.get(s).right) < 1,
+                );
+                if (strip) {
+                    strip.left = Math.min(strip.left, left);
+                    strip.right = Math.max(strip.right, right);
+                    strip.bottom = bottom;
+                    reaching.push(strip);
+                } else {
+                    const started = { left, right, top, bottom, glyph };
+                    firsts.set(started, { left, right });
+                    result.push(started);
+                    reaching.push(started);
+                }
+            }
+            above = reaching;
+        }
+        return result.length ? result : [glyph];
+    }
+
+    // The ink in each pixel row of `char` drawn in `font`, as { y, left, right }
+    // in pixels from where it is drawn on the baseline, `runs`, the [left,
+    // right] of each stretch of ink in the row, and `cover`, how fully inked
+    // the row's most inked pixel is, from 0 to 1.
+    function inkRows(char, font) {
+        const key = `${font} ${char}`;
+        if (!inkCache.has(key)) {
+            if (inkCache.size > 1000) {
+                inkCache.clear(); // the name's size follows the window's, so sizes come and go
+            }
+            inkProbe.font = font;
+            const ink = inkProbe.measureText(char);
+            // With room around it for small letters, which can be drawn a little bigger.
+            const x = Math.ceil(ink.actualBoundingBoxLeft) + 2;
+            const y = Math.ceil(ink.actualBoundingBoxAscent) + 2;
+            const width = x + Math.ceil(ink.actualBoundingBoxRight) + 2;
+            const height = y + Math.ceil(ink.actualBoundingBoxDescent) + 2;
+            Object.assign(inkProbe.canvas, { width, height }); // which also resets the font
+            inkProbe.font = font;
+            inkProbe.fillText(char, x, y);
+            const pixels = inkProbe.getImageData(0, 0, width, height).data;
+            const rows = [];
+            for (let r = 0; r < height; r++) {
+                const runs = [];
+                let alpha = 0;
+                for (let c = 0; c < width; c++) {
+                    const a = pixels[(r * width + c) * 4 + 3];
+                    if (a) {
+                        const run = runs[runs.length - 1];
+                        if (run && run[1] === c - x) {
+                            run[1]++;
+                        } else {
+                            runs.push([c - x, c - x + 1]);
+                        }
+                        alpha = Math.max(alpha, a);
+                    }
+                }
+                if (runs.length) {
+                    const [left, right] = [runs[0][0], runs[runs.length - 1][1]];
+                    rows.push({ y: r - y, left, right, runs, cover: alpha / 255 });
+                }
+            }
+            inkCache.set(key, rows);
+        }
+        return inkCache.get(key);
     }
 
     // The walker is solid as a box HIT either side of x and HEIGHT tall.
@@ -284,6 +437,25 @@
         ...circles.filter((c) => circleContact(c, x, y)).map((c) => c.cy - c.r),
     ];
     const clearAt = (x, y) => !topsAt(x, y).length;
+
+    // Where the walker stands on a line of text at x: on the letters under its
+    // feet, and partway between their heights when nearing a taller or
+    // shorter one, so that it walks up and down between them.
+    function surfaceAt(line, x) {
+        let top = Infinity;
+        for (const b of line.blocks) {
+            const gap = Math.max(0, b.left - (x + HIT), x - HIT - b.right);
+            top = Math.min(top, b.top + CLIMB * gap);
+        }
+        return top;
+    }
+
+    // As high as it must go to be clear of what it overlaps at (x, y): onto
+    // each line of text in it, and the top of each round link.
+    const liftsAt = (x, y) => [
+        ...blocksAt(x, y).map((b) => surfaceAt(lines.find((line) => line.blocks.includes(b)), x)),
+        ...circles.filter((c) => circleContact(c, x, y)).map((c) => c.cy - c.r),
+    ];
 
     // The point of the walker's box nearest a circle's middle, if inside it.
     function circleContact(circle, x, y) {
@@ -349,16 +521,35 @@
         const fromY = walker.y;
         walker.y += dy;
         if (dy > 0) {
-            const crossed = (shape) =>
-                fromY <= shape.top + EPS && walker.y >= shape.top && overlapsX(shape, walker.x);
-            const below = [...lines, ...blocks].filter(crossed);
+            const below = [];
+            // Onto a line of text when its feet reach the letters under them,
+            // standing where it walks: a little above them nearing a taller
+            // one, whose slope moving sideways can bring up past its feet.
+            for (const line of lines) {
+                const under = line.blocks.filter((b) => overlapsX(b, walker.x));
+                const top = surfaceAt(line, walker.x);
+                if (
+                    under.length &&
+                    fromY <= Math.min(...under.map((b) => b.top)) + EPS &&
+                    walker.y >= top &&
+                    walker.y - top <= STEP &&
+                    (top >= fromY - EPS || clearAt(walker.x, top))
+                ) {
+                    below.push({ shape: line, top });
+                }
+            }
+            for (const block of blocks) {
+                if (fromY <= block.top + EPS && walker.y >= block.top && overlapsX(block, walker.x)) {
+                    below.push({ shape: block, top: block.top });
+                }
+            }
             if (walker.y >= floor.top) {
-                below.push(floor);
+                below.push({ shape: floor, top: floor.top });
             }
             if (below.length) {
                 const ground = below.reduce((a, b) => (b.top < a.top ? b : a));
                 walker.y = ground.top;
-                land(ground);
+                land(ground.shape);
                 return;
             }
         } else {
@@ -414,18 +605,25 @@
     }
 
     // Keeps a walking walker on the highest ground at most STEP above or below
-    // its feet, or lets it fall when there is none.
+    // its feet that it has headroom to step up to, or lets it fall when there
+    // is none. Along a line of text, the slopes between letters of different
+    // heights are walked up and down by less than STEP a frame.
     function settle() {
         let ground = null;
         const consider = (shape, top, rise = EPS) => {
-            if (top >= walker.y - rise && top <= walker.y + STEP && (!ground || top < ground.top)) {
+            if (
+                top >= walker.y - rise &&
+                top <= walker.y + STEP &&
+                (!ground || top < ground.top) &&
+                (top >= walker.y - EPS || clearAt(walker.x, top))
+            ) {
                 ground = { shape, top };
             }
         };
         consider(floor, floor.top);
         for (const line of lines) {
             if (overlapsX(line, walker.x)) {
-                consider(line, line.top, STEP);
+                consider(line, surfaceAt(line, walker.x), STEP);
             }
         }
         for (const block of blocks) {
@@ -815,11 +1013,14 @@
 
     function onKeyDown(event) {
         if (event.ctrlKey || event.metaKey || event.altKey) {
+            // A shortcut, after which Space may never come back up (Cmd on macOS).
+            dropCharge("key");
             return;
         }
         if (event.code === "Space") {
             event.preventDefault();
-            if (!event.repeat && !charge) {
+            // A Space already down when the page gained focus starts one on repeat.
+            if (!charge) {
                 charge = { from: "key", since: performance.now() };
             }
         } else if (event.code === "ArrowLeft" || event.code === "ArrowRight") {
@@ -900,5 +1101,8 @@
         requestAnimationFrame(tick);
     }
 
+    // Now, so that the name makes room for it before the page settles.
+    sizeCanvas();
+    measureShapes();
     setTimeout(spawn, SPAWN_DELAY_MS);
 })();

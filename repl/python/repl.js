@@ -13,7 +13,9 @@
 
     /*
      * The helper is deliberately small. `codeop` tells us whether the input is
-     * complete (the textarea allows blocks and multiple statements), the final
+     * complete (the textarea allows blocks and multiple statements), and, as
+     * at the interactive prompt, a block such as `def` or `if` at the end
+     * waits for a blank line, so that it can take more lines. The final
      * expression is wrapped in a displayhook call so values are echoed like the
      * interactive interpreter, and the code is compiled with top-level await
      * enabled so `await ...` works at the prompt.
@@ -38,6 +40,49 @@ def _make_repl():
         flags |= ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
         return compile(source, filename, symbol, flags)
 
+    blocks = (
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.ClassDef,
+        ast.If,
+        ast.For,
+        ast.AsyncFor,
+        ast.While,
+        ast.With,
+        ast.AsyncWith,
+        ast.Try,
+        ast.TryStar,
+        ast.Match,
+    )
+
+    # True while the last statement is a block with no blank line after it.
+    def ends_in_open_block(source):
+        if source.endswith("\n"):
+            return False
+        try:
+            tree = compile(
+                source,
+                "<stdin>",
+                "exec",
+                ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
+            )
+        except SyntaxError:
+            return False
+        return bool(tree.body) and isinstance(tree.body[-1], blocks)
+
+    # Whether the source is unfinished; raises if it cannot compile.
+    def unfinished(candidate):
+        complete = codeop._maybe_compile(compiler, candidate, "<stdin>", "exec", 0)
+        return complete is None or ends_in_open_block(candidate)
+
+    # Asked before running, so that nothing is shown for unfinished input.
+    # A source that cannot compile is finished: running it reports the error.
+    def needs_more(source):
+        try:
+            return unfinished(ws_only_tail.sub("\n", source))
+        except (OverflowError, SyntaxError, ValueError):
+            return False
+
     def display(value):
         sys.displayhook(value)
 
@@ -49,13 +94,11 @@ def _make_repl():
             # checking completeness, otherwise a finished block never compiles.
             candidate = ws_only_tail.sub("\n", source)
             try:
-                complete = codeop._maybe_compile(
-                    compiler, candidate, "<stdin>", "exec", 0
-                )
+                pending = unfinished(candidate)
             except (OverflowError, SyntaxError, ValueError) as exc:
                 traceback.print_exception(type(exc), exc, None, file=sys.stderr)
             else:
-                if complete is None:
+                if pending:
                     incomplete = True
                 else:
                     try:
@@ -101,10 +144,10 @@ def _make_repl():
                 pass
         return incomplete
 
-    return run, display
+    return run, display, needs_more
 
 
-__repl_run, __repl_display__ = _make_repl()
+__repl_run, __repl_display__, __repl_needs_more = _make_repl()
 del _make_repl
 `;
 
@@ -130,7 +173,7 @@ del _make_repl
         });
     }
 
-    function makeWriter(api, kind) {
+    function makeWriter(api, kind, onText) {
         const decoder = new TextDecoder("utf-8");
         return {
             isatty: false,
@@ -144,6 +187,7 @@ del _make_repl
                 const text = decoder.decode(buffer, { stream: true });
                 if (text) {
                     api.write(text, kind);
+                    onText?.(text);
                 }
                 return buffer.length;
             },
@@ -152,14 +196,39 @@ del _make_repl
     }
 
     function installHooks(api, instance) {
-        instance.setStdout(makeWriter(api, "stdout"));
+        // What has been printed on the current line, such as the prompt that
+        // input() prints, to show in the dialog that asks for a line.
+        let printedLine = "";
+        instance.setStdout(
+            makeWriter(api, "stdout", (text) => {
+                const end = text.lastIndexOf("\n");
+                printedLine = end < 0 ? printedLine + text : text.slice(end + 1);
+            }),
+        );
         instance.setStderr(makeWriter(api, "stderr"));
+
+        // Python gets one line per read, so that each input() asks once.
+        const encoder = new TextEncoder();
+        let unread = new Uint8Array(0);
         instance.setStdin({
-            stdin: () => {
-                const answer = global.prompt("Python input()");
-                return answer === null ? null : `${answer}\n`;
+            read(buffer) {
+                if (unread.length === 0) {
+                    const answer = global.prompt(
+                        printedLine.trim() || "Python input()",
+                    );
+                    if (answer === null) {
+                        return 0; // Cancel ends the input, as Ctrl+D would
+                    }
+                    // Show the answer after the prompt, as a terminal does.
+                    api.write(`${answer}\n`, "stdout");
+                    printedLine = "";
+                    unread = encoder.encode(`${answer}\n`);
+                }
+                const count = Math.min(buffer.length, unread.length);
+                buffer.set(unread.subarray(0, count));
+                unread = unread.subarray(count);
+                return count;
             },
-            autoEOF: false,
         });
         instance.runPython(HELPER_SOURCE);
     }
@@ -317,6 +386,17 @@ del _make_repl
                 }
                 throw error;
             }
+        },
+
+        isIncomplete(source) {
+            if (!runtime || parsePipInstall(source)) {
+                return false;
+            }
+            return (
+                runtime.runPython(
+                    `__repl_needs_more(${JSON.stringify(source)})`,
+                ) === true
+            );
         },
 
         async submit(source) {
