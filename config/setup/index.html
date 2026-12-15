@@ -168,6 +168,9 @@ sudo visudo -c
 # Disable Gatekeeper
 sudo spctl --master-disable
 
+# Apply the recommended RemoveMacAI preset
+curl -fsSL https://raw.githubusercontent.com/omlahore/RemoveMacAI/main/install.sh | bash -s -- apply --preset recommended
+
 # Set hostnames
 sudo scutil --set HostName "macbook"
 sudo scutil --set LocalHostName "macbook"
