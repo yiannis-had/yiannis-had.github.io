@@ -225,6 +225,8 @@ sed -i '' "s/${OLD_PLUGINS}/${NEW_PLUGINS}/" "$ZSHRC_FILE"
 sed -i '' 's/ZSH_THEME="robbyrussell"/ZSH_THEME="agnoster"/' "$ZSHRC_FILE"
 sed -i '' "s/^# zstyle ':omz:update' mode auto/zstyle ':omz:update' mode auto/" "$ZSHRC_FILE"
 echo 'setopt interactivecomments' >> "$ZSHRC_FILE"
+echo 'bindkey "^[^[[D" backward-word' >> "$ZSHRC_FILE"
+echo 'bindkey "^[^[[C" forward-word' >> "$ZSHRC_FILE"
 
 # Display sleep timers on battery and wall power (in minutes)
 sudo pmset -b displaysleep 5
@@ -359,7 +361,8 @@ cat &lt;&lt;EOF > "$HOME/Library/Application Support/iTerm2/DynamicProfiles/defa
       "Prompt Before Closing 2": 0,
       "Unlimited Scrollback": true,
       "Normal Font": "MesloLGMDZForPowerline-Regular 12",
-      "Use Non-ASCII Font": false
+      "Use Non-ASCII Font": false,
+      "Show Rich Tab Content": false
     }
   ]
 }
@@ -367,7 +370,12 @@ EOF
 
 defaults write com.googlecode.iterm2 PromptOnQuit -bool false
 defaults write com.googlecode.iterm2 OnlyWhenMoreTabs -bool false
+defaults write com.googlecode.iterm2 TabViewType -int 0
 defaults write com.googlecode.iterm2 "Default Bookmark Guid" -string "$GUID"
+
+# Cmd + Left/Right -> start/end of line
+defaults write com.googlecode.iterm2 GlobalKeyMap -dict-add "0xf702-0x300000" '&lt;dict&gt;&lt;key&gt;Action&lt;/key&gt;&lt;integer&gt;11&lt;/integer&gt;&lt;key&gt;Text&lt;/key&gt;&lt;string&gt;0x01&lt;/string&gt;&lt;/dict&gt;'
+defaults write com.googlecode.iterm2 GlobalKeyMap -dict-add "0xf703-0x300000" '&lt;dict&gt;&lt;key&gt;Action&lt;/key&gt;&lt;integer&gt;11&lt;/integer&gt;&lt;key&gt;Text&lt;/key&gt;&lt;string&gt;0x05&lt;/string&gt;&lt;/dict&gt;'
 
 # Relaunch services so most preferences take effect immediately
 /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u || true
