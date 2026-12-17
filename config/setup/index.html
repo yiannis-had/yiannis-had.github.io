@@ -192,14 +192,14 @@ echo 'eval "$(/opt/homebrew/bin/brew shellenv zsh)"' >> "$HOME/.zprofile"
 eval "$(/opt/homebrew/bin/brew shellenv zsh)"
 
 # Install brew formulas and casks
-brew install -y fastfetch
-brew install -y ncdu
+brew install fastfetch
+brew install ncdu
 
-brew install -y --cask iterm2
-brew install -y --cask docker
-brew install -y --cask zed
-brew install -y --cask discord
-brew install -y --cask spotify
+brew install --cask iterm2
+brew install --cask docker
+brew install --cask zed
+brew install --cask discord
+brew install --cask spotify
 
 # Install Ohmyzsh https://ohmyz.sh/
 RUNZSH=no /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
