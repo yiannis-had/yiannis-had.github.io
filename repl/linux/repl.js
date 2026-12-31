@@ -1,5 +1,6 @@
 /*
- * Linux REPL engine (Alpine Linux on a kernel in WebAssembly, unkernel).
+ * Linux REPL engine (Debian GNU/Linux on a kernel in WebAssembly,
+ * unkernel).
  *
  * The shared console is loaded first and exposes createReplConsole(); this
  * file describes the Linux machine and starts the console.
@@ -12,12 +13,18 @@
     "use strict";
 
     // Unlike the other runtimes this one is not the latest release: the
-    // kernel and the image in alpine.js have to be from the same one. After
-    // an update to a newer Alpine, visitors who installed packages have to
-    // run `apk upgrade`.
+    // kernel and debian.erofs have to be from the same one. After an update
+    // to a newer Debian, visitors who installed packages have to run
+    // `apt upgrade`.
     const UNKERNEL_VERSION = "0.3.0-261211-8c60aa6";
     const UNKERNEL_URL = `https://cdn.jsdelivr.net/npm/unkernel@${UNKERNEL_VERSION}/dist/web.mjs`;
     const SHORT_VERSION = UNKERNEL_VERSION.replace(/-.*/, "");
+    // Debian GNU/Linux 13.7 for the Linux REPL: debian.erofs from this
+    // unkernel release, read lazily with Range requests. This mirror sends
+    // CORS headers, so a page opened from disk can read it too. SHA-256 of
+    // the image, as in the release's distros.json:
+    // 15c80aff5089bf6cbcd82964bcecafa1bea5086aa526170bcbd4974b947cdf78
+    const DISTRO_URL = `https://gh-proxy.com/https://github.com/pithings/unkernel/releases/download/v${UNKERNEL_VERSION}/debian.erofs`;
 
     // xterm.js 6 can't be scrolled by touch.
     const TERMINAL_URLS = [
@@ -26,10 +33,10 @@
     ];
 
     // A page can't open the machine's internet connections, only fetch
-    // packages for it, from a mirror that allows it. apk checks their
-    // signatures.
-    const APK_HOST = "dl-cdn.alpinelinux.org";
-    const APK_MIRROR = "https://mirror.tux.si";
+    // packages for it, from a mirror that allows this site (CORS). apt
+    // checks their signatures.
+    const APT_HOST = "deb.debian.org";
+    const APT_MIRROR = "https://proxy.cors.dev/https://deb.debian.org";
 
     // Other connections would need a relay (a Wisp server). An address that
     // can't exist makes them fail at once; with none they take 10 seconds.
@@ -52,38 +59,36 @@
         cat > /run/repl/run <<'END'
 _repl_status=$?
 printf '\033c\033]133;C\a'
-cat /run/repl/input >> ~/.ash_history
+cat /run/repl/input >> ~/.bash_history
 (exit $_repl_status)
 . /run/repl/input
 END
         cat > /etc/profile.d/kw-repl.sh <<'END'
+PROMPT_COMMAND=
 PS1='\[\e]133;P;\$;$HOME;$PWD\a\]'
 HISTFILE=/dev/null
 export PAGER=cat
-history() { cat -n ~/.ash_history; }
+history() { cat -n ~/.bash_history; }
 END
     `;
 
-    // Runs once per image, so that later changes by the visitor stay. Adds the
-    // community packages, which the image lists apart. The page can only
-    // answer apk's requests if they are plain http. The links are commands
-    // (node, claude, ...) that download themselves from elsewhere; without
-    // them, the shell installs node and others with apk. The README is about
-    // unkernel's own site.
+    // Runs once per image, so that later changes by the visitor stay. The
+    // page can only answer apt's requests if they are plain http. The links
+    // are commands (node, claude, ...) that download themselves from
+    // elsewhere; without them, the shell installs node and others with apt.
+    // The README is about unkernel's own site.
     const SETUP = `
         set -e
         image=$(cat /usr/lib/kw-image)
         if [ "$(cat /etc/repl-image 2>/dev/null)" = "$image" ]; then exit; fi
-        cd /run/kw-lower/kw/distro
-        cat etc/apk/repositories etc/kw-apk-lazy | sed 's/^https:/http:/' > /etc/apk/repositories
-        sed 's/^https:/http:/' etc/kw-apk-lazy > /etc/kw-apk-lazy
+        sed -i 's|^URIs: https://|URIs: http://|' /etc/apt/sources.list.d/*.sources
         find /usr/lib/kw/bin -type l -delete
-        if cmp -s home/user/README /home/user/README; then rm /home/user/README; fi
+        if cmp -s /run/kw-lower/kw/distro/home/user/README /home/user/README; then rm /home/user/README; fi
         echo "$image" > /etc/repl-image
     `;
 
     // Where the files are when the saved system is too damaged to start.
-    const SAVED_HOME = "/data/distros/alpine/upper/home/user";
+    const SAVED_HOME = "/data/distros/debian/upper/home/user";
 
     // A second tab gets a copy of the saved files, in memory, up to this size.
     const MAX_COPY_BYTES = 256 * 2 ** 20;
@@ -662,12 +667,12 @@ END
         }
     }
 
-    // What `sh -n` reports when the input ends too early.
+    // What `bash -n` reports when the input ends too early.
     const UNFINISHED_RE =
-        /unexpected end of file|unterminated quoted string|EOF in backquote|missing '}'/;
+        /unexpected end of file|unexpected EOF|unterminated quoted string|end of file unexpected|EOF in backquote|missing '}'/;
 
     function checkSyntax(source) {
-        return machine.exec("sh", ["-n"], { input: `${source}\n` });
+        return machine.exec("bash", ["-n"], { input: `${source}\n` });
     }
 
     async function isIncomplete(source) {
@@ -730,15 +735,6 @@ END
         ArrowDown: "B",
         ArrowRight: "C",
         ArrowLeft: "D",
-    };
-    // The buttons, as the keys they stand for.
-    const BUTTON_KEYS = {
-        esc: "Escape",
-        tab: "Tab",
-        up: "ArrowUp",
-        down: "ArrowDown",
-        left: "ArrowLeft",
-        right: "ArrowRight",
     };
 
     function setInput(value) {
@@ -904,41 +900,28 @@ END
             true,
         );
 
-        for (const button of document.querySelectorAll("[data-key]")) {
-            button.addEventListener("click", () => pressButton(button));
-        }
-        // Buttons must not take the focus: that would hide the keyboard.
-        replEl.addEventListener("mousedown", (event) => {
-            if (event.target.closest("[data-key], .repl-run")) {
-                event.preventDefault();
+        document.getElementById("repl-escape").addEventListener("click", () => {
+            if (phase !== "ready") {
+                clearInput();
+                type(ESCAPE);
             }
         });
+        document
+            .getElementById("repl-interrupt")
+            .addEventListener("click", () => {
+                clearInput();
+                interrupt();
+            });
+        // Keep the keyboard open: a full-screen program may need it.
+        runButton.addEventListener("mousedown", (event) =>
+            event.preventDefault(),
+        );
 
         inputEl.addEventListener("focus", fitAboveKeyboard);
         inputEl.addEventListener("blur", fitAboveKeyboard);
         global.visualViewport.addEventListener("resize", fitAboveKeyboard);
         // xterm.js has an input of its own, which a tap would open.
         terminalEl.addEventListener("click", () => inputEl.focus());
-    }
-
-    function pressButton(button) {
-        const key = BUTTON_KEYS[button.dataset.key];
-        if (!key) {
-            clearInput();
-            type(INTERRUPT);
-        } else if (!screenShown() && key === "Escape") {
-            if (phase !== "ready") {
-                type(ESCAPE);
-            }
-        } else if (!screenShown() && /Left|Right/.test(key)) {
-            const step = key === "ArrowLeft" ? -1 : 1;
-            const caret = Math.max(0, inputEl.selectionStart + step);
-            inputEl.setSelectionRange(caret, caret);
-        } else {
-            inputEl.dispatchEvent(
-                new KeyboardEvent("keydown", { key, cancelable: true }),
-            );
-        }
     }
 
     /* --------------------------------------------------------------------- */
@@ -1025,7 +1008,7 @@ END
     let diskMode = null;
     let openElsewhere = false;
     let machine = null;
-    let alpineVersion = null;
+    let debianVersion = null;
     let pastCommands = [];
     let resetting = false;
 
@@ -1062,16 +1045,6 @@ END
             throw new Error(support.problems.join("\n"));
         }
         sdk = module;
-    }
-
-    async function loadImage() {
-        // A new kernel must not get an old image from the browser's cache.
-        await loadScript(`alpine.js?v=${UNKERNEL_VERSION}`);
-        const response = await fetch(
-            `data:application/octet-stream;base64,${global.ALPINE_IMAGE}`,
-        );
-        imageUrl = URL.createObjectURL(await response.blob());
-        delete global.ALPINE_IMAGE;
     }
 
     // The files are kept in the browser. Only one tab at a time can have
@@ -1157,7 +1130,7 @@ END
                 backend: {
                     kind: "wisp",
                     servers: [NO_RELAY],
-                    routes: { [APK_HOST]: APK_MIRROR },
+                    routes: { [APT_HOST]: APT_MIRROR },
                 },
             },
         });
@@ -1195,8 +1168,7 @@ END
 
         const steps = api.addSteps([
             `Download unkernel ${SHORT_VERSION} and xterm.js from cdn.jsdelivr.net`,
-            "Download Alpine Linux (~4 MB)",
-            "Download the kernel (~4.5 MB), then boot it",
+            "Download the kernel (~4.5 MB) and Debian's boot files (~14 MB), then boot",
             "Start a shell",
         ]);
 
@@ -1211,11 +1183,8 @@ END
 
         api.activate(steps[1]);
         if (!imageUrl) {
-            await loadImage();
+            imageUrl = DISTRO_URL;
         }
-        api.complete(steps[1], "Downloaded Alpine Linux");
-
-        api.activate(steps[2]);
         if (!diskMode) {
             await claimDisk();
         }
@@ -1226,18 +1195,18 @@ END
         if (!machine) {
             await bootMachine();
         }
-        api.complete(steps[2], "Downloaded and booted the kernel");
+        api.complete(steps[1], "Downloaded the kernel and booted Debian GNU/Linux");
 
-        api.activate(steps[3]);
+        api.activate(steps[2]);
         await startShell();
         const [release, past, problem] = await Promise.all([
-            machine.exec("cat", ["/etc/alpine-release"]),
-            machine.exec("sh", ["-c", "tail -n 100 ~/.ash_history"]),
+            machine.exec("cat", ["/etc/debian_version"]),
+            machine.exec("sh", ["-c", "tail -n 100 ~/.bash_history"]),
             storageProblem(),
         ]);
-        alpineVersion = release.stdout.trim();
+        debianVersion = release.stdout.trim();
         pastCommands = past.stdout.split("\n").filter(Boolean);
-        api.complete(steps[3], "Started a shell");
+        api.complete(steps[2], "Started a shell");
         if (problem) {
             api.write(`${problem}\n`, "stderr");
         }
@@ -1308,8 +1277,8 @@ END
 
         welcome() {
             return [
-                `unkernel ${SHORT_VERSION} · Alpine Linux ${alpineVersion} ready. Use `,
-                { code: "apk add <package>" },
+                `unkernel ${SHORT_VERSION} · Debian GNU/Linux ${debianVersion} ready. Use `,
+                { code: "apt install <package>" },
                 " for packages.",
             ];
         },

@@ -1015,6 +1015,7 @@
                     setContinuation(false);
                     inputEl.disabled = false;
                     inputEl.placeholder = "";
+                    resizeInput(); // the placeholder may have taken two lines
                     runButton.disabled = false;
                     clearButton.disabled = false;
                     if (!coarsePointer) {
@@ -1190,6 +1191,46 @@
                 }
             }
         });
+
+        // What an arrow key does by itself, which a button has to imitate.
+        function moveCaret(key) {
+            const { value, selectionStart: caret } = inputEl;
+            const lineStart = value.slice(0, caret).lastIndexOf("\n") + 1;
+            const column = caret - lineStart;
+            let next = caret;
+            if (key === "ArrowLeft") {
+                next = Math.max(0, caret - 1);
+            } else if (key === "ArrowRight") {
+                next = caret + 1;
+            } else if (key === "ArrowUp" && lineStart > 0) {
+                const above = value.slice(0, lineStart - 1);
+                const aboveStart = above.lastIndexOf("\n") + 1;
+                next = Math.min(aboveStart + column, above.length);
+            } else if (key === "ArrowDown" && value.includes("\n", caret)) {
+                const belowStart = value.indexOf("\n", caret) + 1;
+                const below = value.slice(belowStart).split("\n")[0];
+                next = belowStart + Math.min(column, below.length);
+            }
+            inputEl.setSelectionRange(next, next);
+        }
+
+        // Buttons for keys that touch keyboards don't have.
+        for (const button of replEl.querySelectorAll("[data-key]")) {
+            button.addEventListener("click", () => {
+                const { key } = button.dataset;
+                const unhandled = inputEl.dispatchEvent(
+                    new KeyboardEvent("keydown", { key, cancelable: true }),
+                );
+                if (unhandled && key.startsWith("Arrow")) {
+                    moveCaret(key);
+                }
+            });
+        }
+        // They must not take the focus: that would hide the keyboard.
+        replEl.querySelector(".repl-keys")?.addEventListener(
+            "mousedown",
+            (event) => event.preventDefault(),
+        );
 
         inputEl.addEventListener("input", () => {
             resizeInput();
