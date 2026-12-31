@@ -6,8 +6,11 @@
     --highlight: #cbd5e1;
     --accent: #d4af37;
     --success: #4caf50;
+    --error: #e07a7a;
+    --panel: rgba(12, 13, 18, 0.72);
     --border: rgba(255, 255, 255, 0.06);
     --border-light: rgba(255, 255, 255, 0.12);
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
 
 * {
@@ -245,7 +248,7 @@ ul {
     padding: 0 0.25rem;
     border: 1px solid var(--border-light);
     border-radius: 3px;
-    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    font-family: var(--mono);
     font-size: 0.55rem;
 }
 
@@ -333,7 +336,7 @@ ul {
 .card-list a {
     display: block;
     padding: 0.85rem 1rem;
-    background: rgba(12, 13, 18, 0.72);
+    background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 6px;
     transition: border-color 0.2s, background-color 0.2s, transform 0.2s;
@@ -432,7 +435,7 @@ pre {
     border-radius: 6px;
     padding: 1.25rem;
     overflow-x: auto;
-    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    font-family: var(--mono);
     font-size: 0.75rem;
     line-height: 1.6;
     color: var(--muted);

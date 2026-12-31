@@ -1,0 +1,2 @@
+# The Linux REPL's disk image: the deploy workflow adds it (78 MB).
+/repl/linux/*.erofs

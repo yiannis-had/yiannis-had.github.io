@@ -1,432 +1,378 @@
 /*
- * Python REPL engine (CPython in WebAssembly, loaded through Pyodide).
+ * Python REPL engine: CPython in WebAssembly, loaded through Pyodide. It
+ * starts Python, connects it to the console, and keeps the visitor's files.
+ * helper.js has the Python side, which runs the commands, and explains how
+ * they can be stopped.
  *
- * The shared console is loaded first and exposes createReplConsole(); this
- * file describes the Python runtime and starts the console.
+ * Files in the home directory are kept in this browser (IndexedDB), by one tab
+ * at a time: another one gets a copy, whose changes are lost. Variables and
+ * packages last as long as the page.
  */
 (function (global) {
     "use strict";
 
-    // Known-good fallback. The latest Pyodide release is resolved at startup;
-    // if it cannot be resolved or loaded, this version is used instead.
-    const FALLBACK_RUNTIME_VERSION = "314.0.7";
+    const { Repl } = global;
 
-    /*
-     * The helper is deliberately small. `codeop` tells us whether the input is
-     * complete (the textarea allows blocks and multiple statements), and, as
-     * at the interactive prompt, a block such as `def` or `if` at the end
-     * waits for a blank line, so that it can take more lines. The final
-     * expression is wrapped in a displayhook call so values are echoed like the
-     * interactive interpreter, and the code is compiled with top-level await
-     * enabled so `await ...` works at the prompt.
-     */
-    const HELPER_SOURCE = String.raw`
-def _make_repl():
-    import ast
-    import codeop
-    import inspect
-    import re
-    import sys
-    import traceback
+    // Known to work. Used if the latest release can't be looked up or fails.
+    const FALLBACK_VERSION = "314.0.7";
+    // The large files, and their size when unpacked. Only for the progress, so
+    // it doesn't matter if another release differs a little.
+    const LARGE_FILES = ["pyodide.asm.wasm", "python_stdlib.zip"];
+    const LARGE_FILES_BYTES = 12_100_000;
 
-    ws_only_tail = re.compile(r"\n[ \t]+$")
+    const HOME = "/home/pyodide";
 
-    # Python 3.14's codeop handles incomplete input with a dedicated flag.
-    # Mirror its compiler so top-level await is accepted as well.
-    def compiler(source, filename, symbol, incomplete_input=True, *, flags=0):
-        if incomplete_input:
-            flags |= codeop.PyCF_ALLOW_INCOMPLETE_INPUT
-            flags |= codeop.PyCF_DONT_IMPLY_DEDENT
-        flags |= ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
-        return compile(source, filename, symbol, flags)
+    // How often running code lets the page do something: see helper.js.
+    const TICK_MS = 50;
+    const SIGALRM = 14;
 
-    blocks = (
-        ast.FunctionDef,
-        ast.AsyncFunctionDef,
-        ast.ClassDef,
-        ast.If,
-        ast.For,
-        ast.AsyncFor,
-        ast.While,
-        ast.With,
-        ast.AsyncWith,
-        ast.Try,
-        ast.TryStar,
-        ast.Match,
-    )
+    const MAX_QUESTION_CHARS = 200;
+    // More files than this are only offered together.
+    const MAX_LISTED_FILES = 5;
 
-    # True while the last statement is a block with no blank line after it.
-    def ends_in_open_block(source):
-        if source.endswith("\n"):
-            return False
-        try:
-            tree = compile(
-                source,
-                "<stdin>",
-                "exec",
-                ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
-            )
-        except SyntaxError:
-            return False
-        return bool(tree.body) and isinstance(tree.body[-1], blocks)
-
-    # Whether the source is unfinished; raises if it cannot compile.
-    def unfinished(candidate):
-        complete = codeop._maybe_compile(compiler, candidate, "<stdin>", "exec", 0)
-        return complete is None or ends_in_open_block(candidate)
-
-    # Asked before running, so that nothing is shown for unfinished input.
-    # A source that cannot compile is finished: running it reports the error.
-    def needs_more(source):
-        try:
-            return unfinished(ws_only_tail.sub("\n", source))
-        except (OverflowError, SyntaxError, ValueError):
-            return False
-
-    def display(value):
-        sys.displayhook(value)
-
-    async def run(source):
-        incomplete = False
-        try:
-            # A trailing whitespace-only line is how the textarea represents
-            # "I pressed Enter on a blank continuation line". Ignore it when
-            # checking completeness, otherwise a finished block never compiles.
-            candidate = ws_only_tail.sub("\n", source)
-            try:
-                pending = unfinished(candidate)
-            except (OverflowError, SyntaxError, ValueError) as exc:
-                traceback.print_exception(type(exc), exc, None, file=sys.stderr)
-            else:
-                if pending:
-                    incomplete = True
-                else:
-                    try:
-                        tree = compile(
-                            candidate,
-                            "<stdin>",
-                            "exec",
-                            ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
-                        )
-                        if tree.body and isinstance(tree.body[-1], ast.Expr):
-                            last = tree.body[-1]
-                            call = ast.Call(
-                                func=ast.Name(id="__repl_display__", ctx=ast.Load()),
-                                args=[last.value],
-                                keywords=[],
-                            )
-                            ast.copy_location(call, last.value)
-                            wrapper = ast.Expr(value=call)
-                            ast.copy_location(wrapper, last)
-                            tree.body[-1] = wrapper
-                            ast.fix_missing_locations(tree)
-                        code = compile(
-                            tree, "<stdin>", "exec", ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
-                        )
-                        result = eval(code, globals())
-                        if inspect.isawaitable(result):
-                            await result
-                    except SystemExit as exc:
-                        print("SystemExit: %r" % (exc.code,), file=sys.stderr)
-                    except BaseException:
-                        etype, value, tb = sys.exc_info()
-                        traceback.print_exception(
-                            etype,
-                            value,
-                            tb.tb_next if tb is not None else None,
-                            file=sys.stderr,
-                        )
-        finally:
-            try:
-                sys.stdout.flush()
-                sys.stderr.flush()
-            except Exception:
-                pass
-        return incomplete
-
-    return run, display, needs_more
-
-
-__repl_run, __repl_display__, __repl_needs_more = _make_repl()
-del _make_repl
-`;
-
-    /* --------------------------------------------------------------------- */
-    /* Python runtime                                                        */
-    /* --------------------------------------------------------------------- */
-
+    let ui = null;
     let runtime = null;
-    let runtimeVersion = null;
-    let platformVersion = null;
+    // The module _repl of helper.js, while Python is alive.
+    let python = null;
+    let welcome = [];
 
-    let forceFallback = false;
-    let triedFallback = false;
-    let attemptedVersion = null;
+    /* --------------------------------------------------------------------- */
+    /* What Python calls                                                     */
+    /* --------------------------------------------------------------------- */
 
-    function loadScript(url) {
-        return new Promise((resolve, reject) => {
-            const script = document.createElement("script");
-            script.src = url;
-            script.onload = () => resolve();
-            script.onerror = () => reject(new Error(`Failed to load ${url}`));
-            document.head.appendChild(script);
-        });
-    }
+    // The end of what has been printed: the question of an input(), to show it
+    // in the browser's dialog.
+    let printed = "";
 
-    function makeWriter(api, kind, onText) {
-        const decoder = new TextDecoder("utf-8");
+    // python.stop() needs a command that has begun. One that hasn't is told in
+    // begin() that the visitor has already stopped it.
+    let hasBegun = true;
+    let stopEarly = false;
+
+    const page = {
+        begin() {
+            hasBegun = true;
+            return stopEarly;
+        },
+
+        note: (text) => ui.note(text),
+
+        // One turn of the event loop. A timer would be simpler, but takes a
+        // second when the tab is hidden.
+        turn: () =>
+            new Promise((resolve) => {
+                const { port1, port2 } = new MessageChannel();
+                port1.onmessage = () => resolve();
+                port2.postMessage(null);
+            }),
+
+        // Resolves to a line with its line break, or to "" for Ctrl+D.
+        readLine: () =>
+            new Promise((resolve) => {
+                const finish = (text) => {
+                    ui.takeInput(null);
+                    ui.write(text);
+                    resolve(text);
+                };
+                ui.takeInput(
+                    (line) => finish(`${line}\n`),
+                    (key, { ctrl, text }) => {
+                        const isEnd = ctrl && key === "d" && !text;
+                        if (isEnd) {
+                            finish("");
+                        }
+                        return isEnd;
+                    },
+                );
+            }),
+
+        // For browsers in which Python can't wait.
+        askForLine() {
+            const question = printed.split("\n").at(-1).trim();
+            const line = global.prompt(question || "Python asks for input");
+            const text = line === null ? "" : `${line}\n`;
+            ui.write(text);
+            printed = "";
+            return text;
+        },
+
+        showPlot(png, width) {
+            const image = document.createElement("img");
+            image.alt = "Plot";
+            image.width = width;
+            image.onload = () => ui.follow();
+            image.src = `data:image/png;base64,${png}`;
+            ui.addOutput().append(image);
+        },
+    };
+
+    function createWriter(kind) {
+        const decoder = new TextDecoder();
         return {
-            isatty: false,
-            write(buffer) {
-                // Stop decoding once the console's output budget is exhausted.
-                if (api.remainingOutput() <= 0) {
-                    api.markTruncated();
-                    return buffer.length;
-                }
-
-                const text = decoder.decode(buffer, { stream: true });
-                if (text) {
-                    api.write(text, kind);
-                    onText?.(text);
-                }
-                return buffer.length;
+            write(bytes) {
+                const text = decoder.decode(bytes, { stream: true });
+                ui.write(text, kind);
+                printed = (printed + text).slice(-MAX_QUESTION_CHARS);
+                return bytes.length;
             },
-            fsync() {},
         };
     }
 
-    function installHooks(api, instance) {
-        // What has been printed on the current line, such as the prompt that
-        // input() prints, to show in the dialog that asks for a line.
-        let printedLine = "";
-        instance.setStdout(
-            makeWriter(api, "stdout", (text) => {
-                const end = text.lastIndexOf("\n");
-                printedLine = end < 0 ? printedLine + text : text.slice(end + 1);
-            }),
-        );
-        instance.setStderr(makeWriter(api, "stderr"));
-
-        // Python gets one line per read, so that each input() asks once.
-        const encoder = new TextEncoder();
-        let unread = new Uint8Array(0);
-        instance.setStdin({
-            read(buffer) {
-                if (unread.length === 0) {
-                    const answer = global.prompt(
-                        printedLine.trim() || "Python input()",
-                    );
-                    if (answer === null) {
-                        return 0; // Cancel ends the input, as Ctrl+D would
-                    }
-                    // Show the answer after the prompt, as a terminal does.
-                    api.write(`${answer}\n`, "stdout");
-                    printedLine = "";
-                    unread = encoder.encode(`${answer}\n`);
+    // Python looks at element 0 every now and then while it runs, for the
+    // number of a signal, and sets it back to 0.
+    function createTicker() {
+        let last = 0;
+        return {
+            get 0() {
+                const now = performance.now();
+                if (now - last < TICK_MS) {
+                    return 0;
                 }
-                const count = Math.min(buffer.length, unread.length);
-                buffer.set(unread.subarray(0, count));
-                unread = unread.subarray(count);
-                return count;
+                last = now;
+                return SIGALRM;
             },
-        });
-        instance.runPython(HELPER_SOURCE);
+            set 0(value) {},
+        };
     }
 
-    function parsePipInstall(source) {
-        // %pip is the IPython/Jupyter magic form and is the documented
-        // spelling. Bare pip/pip3 are accepted as quiet convenience aliases.
-        const match = /^(?:%pip3?|pip3?)[ \t]+install[ \t]+(.+)$/i.exec(
-            source.trim(),
+    /* --------------------------------------------------------------------- */
+    /* Start                                                                 */
+    /* --------------------------------------------------------------------- */
+
+    // Pyodide loads these files itself, and then finds them in the browser's
+    // cache. But it shows no progress and never says when a download fails.
+    async function downloadLargeFiles(baseUrl, step) {
+        const received = LARGE_FILES.map(() => 0);
+        await Promise.all(
+            LARGE_FILES.map((file, index) =>
+                Repl.download(baseUrl + file, {
+                    onProgress(bytes) {
+                        received[index] = bytes;
+                        const share = (received[0] + received[1]) / LARGE_FILES_BYTES;
+                        step.progress(`${Math.min(99, Math.floor(100 * share))}%`);
+                    },
+                }),
+            ),
         );
-        if (!match) {
-            return null;
-        }
-        const packages = match[1].trim().split(/[ \t]+/).filter(Boolean);
-        return packages.length > 0 ? packages : null;
     }
 
-    async function installPackages(packages) {
-        if (!runtime) {
-            throw new Error("Python is not ready.");
+    // Resolves to whether files are kept.
+    async function mountHome(claim) {
+        const { FS } = runtime;
+        FS.mount(FS.filesystems.IDBFS, { autoPersist: claim === "ours" }, HOME);
+        try {
+            await new Promise((resolve, reject) => {
+                FS.syncfs(true, (error) => (error ? reject(error) : resolve()));
+            });
+            return claim === "ours";
+        } catch (error) {
+            console.warn(error);
+            FS.unmount(HOME);
+            return false;
         }
-
-        const target = packages.length === 1 ? packages[0] : packages;
-        const label = packages.join(" ");
-        const code = [
-            "import micropip",
-            `print("Installing " + ${JSON.stringify(label)} + "...")`,
-            `await micropip.install(${JSON.stringify(target)})`,
-            'print("Installed.")',
-        ].join("\n");
-
-        // micropip ships with Pyodide but is not loaded by default.
-        await runtime.loadPackage("micropip");
-        await runtime.runPythonAsync(code);
     }
 
-    async function initRuntime(api, fallback) {
-        let version = null;
-
-        const resolveStep = api.addStep("Resolve the latest Pyodide release");
-        if (fallback) {
-            version = FALLBACK_RUNTIME_VERSION;
-            api.complete(
-                resolveStep,
-                `Using Pyodide ${version} (latest failed)`,
-            );
-        } else {
-            api.activate(resolveStep);
-            try {
-                version = await api.resolveLatestNpmVersion(
-                    "pyodide",
-                    "Pyodide",
-                );
-                api.complete(resolveStep, `Resolved Pyodide ${version} (latest)`);
-            } catch (error) {
-                console.warn(
-                    `Couldn't resolve the latest Pyodide; using ${FALLBACK_RUNTIME_VERSION}.`,
-                    error,
-                );
-                version = FALLBACK_RUNTIME_VERSION;
-                forceFallback = true;
-                api.complete(
-                    resolveStep,
-                    `Using Pyodide ${version} (latest lookup failed)`,
-                );
-            }
-        }
-
-        attemptedVersion = version;
-
+    async function load(version, claim) {
         const baseUrl = `https://cdn.jsdelivr.net/pyodide/v${version}/full/`;
-        const steps = api.addSteps([
-            `Download the Pyodide ${version} loader from cdn.jsdelivr.net`,
-            "Download pyodide.asm.wasm and python_stdlib.zip (~12 MB), then start CPython",
-            "Install the stdin/stdout/stderr hooks and the REPL execution helper",
-            "Verify the CPython interpreter",
+        const [download, start] = ui.steps([
+            `Download Pyodide ${version} from cdn.jsdelivr.net`,
+            "Start Python",
         ]);
 
-        api.activate(steps[0]);
-        const loaderUrl = `${baseUrl}pyodide.js`;
-        await loadScript(loaderUrl);
-        api.complete(steps[0], `Downloaded the Pyodide ${version} loader`);
+        download.start();
+        await Repl.loadScript(`${baseUrl}pyodide.js`);
+        await downloadLargeFiles(baseUrl, download);
+        download.done();
 
-        api.activate(steps[1]);
-        const instance = await global.loadPyodide({ indexURL: baseUrl });
-        api.complete(
-            steps[1],
-            "Downloaded the runtime and standard library, started CPython",
-        );
-
-        api.activate(steps[2]);
-        installHooks(api, instance);
-        api.complete(
-            steps[2],
-            "Installed the stdin/stdout/stderr hooks and execution helper",
-        );
-
-        api.activate(steps[3]);
-        const detectedVersion = instance.runPython(
-            "import sys; sys.version.split()[0]",
-        );
-
-        // Self-test completeness detection and top-level await before
-        // declaring the REPL ready.
-        await instance.runPythonAsync('await __repl_run("None")');
-        const incomplete = await instance.runPythonAsync(
-            'await __repl_run("if True:")',
-        );
-        if (incomplete !== true) {
-            throw new Error("REPL completeness self-test failed");
+        start.start();
+        runtime = await global.loadPyodide({
+            indexURL: baseUrl,
+            env: { MPLBACKEND: "module://_repl_plots" },
+        });
+        const { FS } = runtime;
+        const sitePackages = runtime.pyimport("sysconfig").get_path("purelib");
+        for (const [name, source] of Object.entries(Repl.pythonModules)) {
+            FS.writeFile(`${sitePackages}/${name}.py`, source);
         }
-        await instance.runPythonAsync(
-            `await __repl_run(${JSON.stringify("await __import__('asyncio').sleep(0)")})`,
-        );
+        // getpass() would read from it, with a dialog for every line.
+        FS.unlink("/dev/tty");
+        const keepsFiles = await mountHome(claim);
 
-        runtime = instance;
-        runtimeVersion = version;
-        platformVersion = detectedVersion;
-        api.complete(steps[3], `Verified CPython ${platformVersion}`);
+        runtime.setStdout(createWriter("stdout"));
+        runtime.setStderr(createWriter("stderr"));
+        runtime.registerJsModule("_repl_page", page);
+        python = runtime.pyimport("_repl");
+        const canStop = await python.check();
+        runtime.setInterruptBuffer(createTicker());
+        const pythonVersion = runtime.pyimport("platform").python_version();
+        start.done(`Started Python ${pythonVersion}`);
+
+        welcome = [
+            `Python ${pythonVersion} is ready. `,
+            keepsFiles
+                ? "Files are kept in this browser, variables are not. "
+                : claim === "elsewhere"
+                  ? "It is open in another tab too, so changes to files here are not kept. "
+                  : "Files and variables are lost when you leave. ",
+            canStop ? "" : "This browser can't stop code that never pauses. ",
+            "Use ",
+            { code: "%pip install <package>" },
+            " for packages from PyPI.",
+        ];
+    }
+
+    // After a fatal error, such as os._exit() or a full C stack, Pyodide's
+    // promises may never settle. The error only shows up as an unhandled one.
+    // Most unhandled errors are harmless, so see whether Python still answers.
+    function watchForDeath() {
+        const check = () => {
+            if (!python) {
+                return;
+            }
+            try {
+                runtime.runPython("1");
+            } catch {
+                python = null;
+                ui.died("Python stopped. Its variables are gone.");
+            }
+        };
+        global.addEventListener("error", check);
+        global.addEventListener("unhandledrejection", check);
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Files                                                                 */
+    /* --------------------------------------------------------------------- */
+
+    function formatSize(bytes) {
+        const [size, unit] =
+            bytes < 1e3 ? [bytes, "bytes"]
+            : bytes < 1e6 ? [bytes / 1e3, "KB"]
+            : [bytes / 1e6, "MB"];
+        return `${Number(size.toPrecision(2))} ${unit}`;
+    }
+
+    async function addFiles() {
+        for (const file of await Repl.pickFiles({ multiple: true })) {
+            const data = new Uint8Array(await file.arrayBuffer());
+            runtime.FS.writeFile(`${HOME}/${file.name}`, data);
+            const name = JSON.stringify(file.name);
+            ui.note(
+                file.name.endsWith(".py")
+                    ? `Added ${file.name}. Run it with exec(open(${name}).read())`
+                    : `Added ${file.name}. Read it with open(${name}).read()`,
+            );
+        }
+    }
+
+    function fileActions() {
+        const files = python.list_files().toJs();
+        const total = files.reduce((sum, [, size]) => sum + size, 0);
+        const summary = `${files.length} files, ${formatSize(total)}`;
+        const actions = files.slice(0, MAX_LISTED_FILES).map(([name, size]) => ({
+            label: `Download ${name}`,
+            detail: formatSize(size),
+            run: () =>
+                Repl.saveFile(
+                    name.split("/").at(-1),
+                    runtime.FS.readFile(`${HOME}/${name}`),
+                ),
+        }));
+        if (files.length > 1) {
+            actions.push({
+                label: "Download all files",
+                detail: `${summary}, in a zip file`,
+                run: () => Repl.saveFile("python-files.zip", python.zip_files().toJs()),
+            });
+        }
+        if (files.length > 0) {
+            actions.push({
+                label: "Delete all files",
+                danger: `Delete all files (${summary})? This can't be undone.`,
+                run() {
+                    python.delete_files();
+                    ui.note("The files are deleted.");
+                },
+            });
+        }
+        return actions;
     }
 
     /* --------------------------------------------------------------------- */
     /* Engine                                                                */
     /* --------------------------------------------------------------------- */
 
-    const engine = {
+    Repl.createConsole({
+        name: "python",
         prompt: ">>>",
         continuationPrompt: "...",
         inputLabel: "Python code",
         indentAfter: /[:([{][ \t]*(?:#.*)?$/,
-        placeholder: "Initialising Python…",
-        unavailablePlaceholder: "Python unavailable",
-        initTitle: "Pyodide initialisation",
-        initErrorMessage:
-            "Couldn't start Pyodide. Check your connection and try again.",
-        clearNote:
-            "Console cleared. Variables from this session are still defined.",
-        meta: 'built with <a href="https://pyodide.org/" target="_blank" rel="noopener noreferrer">Pyodide</a> <span class="repl-sep" aria-hidden="true">·</span> runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
-
-        async init(api) {
-            try {
-                await initRuntime(api, forceFallback);
-            } catch (error) {
-                // If the latest release failed to load, retry once with the
-                // known-good fallback release.
-                if (
-                    !triedFallback &&
-                    attemptedVersion !== FALLBACK_RUNTIME_VERSION
-                ) {
-                    triedFallback = true;
-                    forceFallback = true;
-                    api.resetInit();
-                    await initRuntime(api, true);
-                    return;
-                }
-                throw error;
-            }
+        downloadSize: "about 6 MB",
+        clearNote: "Cleared. Your variables are still there.",
+        restartNote: "Variables and packages are lost, kept files are not.",
+        meta: 'built with <a href="https://pyodide.org/" target="_blank" rel="noopener noreferrer">Pyodide</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
+        keys: [
+            "(", ")", "[", "]", "{", "}", ":", "=", "_", '"', "'", ".", ",", "#",
+            { label: "ctrl+d", key: "d", ctrl: true },
+        ],
+        examples: [
+            "[n * n for n in range(10)]",
+            'input("What is your name? ")',
+            "help(str.split)",
+        ],
+        help: [
+            ["Ctrl+Enter", "Run, without waiting for a blank line"],
+            ["%pip install", "Install packages from PyPI, for this visit"],
+            ["Ctrl+D", "End the input that a program asks for"],
+        ],
+        get actions() {
+            return python
+                ? [
+                      {
+                          label: "Add files",
+                          detail: "For open() and import",
+                          run: addFiles,
+                      },
+                      ...fileActions(),
+                  ]
+                : [];
         },
 
-        isIncomplete(source) {
-            if (!runtime || parsePipInstall(source)) {
-                return false;
-            }
-            return (
-                runtime.runPython(
-                    `__repl_needs_more(${JSON.stringify(source)})`,
-                ) === true
+        async start(console) {
+            ui = console;
+            const claim = await Repl.claimStorage("python");
+            await Repl.withLatest(
+                ui,
+                {
+                    name: "Pyodide",
+                    npmPackage: "pyodide",
+                    fallback: FALLBACK_VERSION,
+                },
+                (version) => load(version, claim),
             );
+            watchForDeath();
         },
-
-        async submit(source) {
-            if (!runtime) {
-                throw new Error("Python is not ready.");
-            }
-
-            const packages = parsePipInstall(source);
-            if (packages) {
-                await installPackages(packages);
-                return {};
-            }
-
-            const incomplete = await runtime.runPythonAsync(
-                `await __repl_run(${JSON.stringify(source)})`,
-            );
-            if (incomplete) {
-                return { incomplete: true };
-            }
-            return {};
+        welcome: () => welcome,
+        isIncomplete: (source, { explicit }) => python.needs_more(source, explicit),
+        async run(source) {
+            hasBegun = false;
+            stopEarly = false;
+            // Show the command before Python can hold up the page. Hidden tabs
+            // draw no frames, hence the timeout.
+            await new Promise((resolve) => {
+                global.requestAnimationFrame(() => setTimeout(resolve));
+                setTimeout(resolve, 100);
+            });
+            await python.run(source);
         },
-
-        welcome() {
-            return [
-                `Pyodide ${runtimeVersion} · CPython ${platformVersion} ready. Use `,
-                { code: "%pip install <package>" },
-                " for PyPI packages.",
-            ];
+        interrupt() {
+            ui.takeInput(null);
+            if (hasBegun) {
+                python.stop();
+            } else {
+                stopEarly = true;
+            }
         },
-    };
-
-    global.createReplConsole(engine);
+    });
 })(window);

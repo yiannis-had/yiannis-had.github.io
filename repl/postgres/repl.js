@@ -1,986 +1,674 @@
 /*
- * Postgres REPL engine (PostgreSQL in WebAssembly, loaded through PGlite).
+ * The Postgres REPL: PostgreSQL in WebAssembly, through PGlite.
  *
- * The shared console is loaded first and exposes createReplConsole(); this
- * file describes the Postgres runtime and starts the console.
+ * This file is the engine for the console: see ../console.js for what an
+ * engine is. sql.js reads and lays out SQL, worker.js runs the server.
+ *
+ * Databases are kept in this browser (in IndexedDB). Only one tab can use them
+ * at a time, or changes would be lost, so other tabs work in memory. After
+ * every command the changes are saved. That makes it safe to end the server at
+ * any time, which is how a command is stopped and how another database is
+ * opened: PGlite serves only one.
  */
 (function (global) {
     "use strict";
 
-    /* --------------------------------------------------------------------- */
-    /* SQL input                                                             */
-    /* --------------------------------------------------------------------- */
+    const { Repl } = global;
+    const { sql } = Repl;
 
-    /*
-     * A semicolon is optional. Enter runs the buffer as soon as it looks
-     * finished; it asks for another line only when something is still open or
-     * the last token clearly expects more input.
-     *
-     * `update` is intentionally absent: it also ends a complete
-     * `select ... for update`.
-     */
-    const CONTINUATION_KEYWORDS = new Set([
-        "select", "from", "where", "group", "order", "by", "having", "limit",
-        "offset", "and", "or", "not", "join", "inner", "left", "right",
-        "full", "cross", "on", "using", "as", "is", "in", "like", "ilike",
-        "between", "case", "when", "then", "else", "union", "intersect",
-        "except", "into", "values", "set", "returning", "with", "insert",
-        "delete", "merge", "create", "alter", "drop", "truncate", "explain",
-        "distinct", "table", "do", "call", "copy", "grant", "revoke",
-        "comment", "lock", "listen", "unlisten", "notify", "savepoint",
-        "release", "prepare", "show", "reset", "discard", "references",
-        "constraint", "primary", "foreign", "for", "fetch", "conflict",
-        "nulls", "matched",
-    ]);
+    // Not the latest release, as saved databases depend on it: PGlite can't
+    // open those of another major version of PostgreSQL. To update to such a
+    // version, first give visitors a way to take their databases along.
+    const PGLITE_VERSION = "0.6.4"; // PostgreSQL 19
+    // The release of pglite-tools that is made for exactly this PGlite.
+    const TOOLS_VERSION = "0.5.4";
+    const NPM_URL = "https://cdn.jsdelivr.net/npm/@electric-sql";
+    const PGLITE_URL = `${NPM_URL}/pglite@${PGLITE_VERSION}/dist`;
+    const TOOLS_URL = `${NPM_URL}/pglite-tools@${TOOLS_VERSION}/dist/pg_dump.js`;
+    // The size of the three files below, unpacked.
+    const RUNTIME_BYTES = 16_108_697;
 
-    const CONTINUATION_CHARS = new Set([
-        ",", ".", "+", "-", "*", "/", "%", "=", "<", ">", "|", "&", "^", "~",
-        "!", "@", "#", "?", ":",
-    ]);
-
-    // Endings that look unfinished by the rules above but end a statement:
-    // `insert ... default values`, `vacuum full`, `set ... = on`,
-    // `... returning *`, and so on.
-    const COMPLETE_ENDINGS = [
-        ["default", "values"],
-        ["vacuum", "full"],
-        ["identity", "full"],
-        ["match", "full"],
-        ["=", "on"],
-        ["to", "on"],
-        ["nulls", "not", "distinct"],
-        ["returning", "*"],
-        ["unlisten", "*"],
-    ];
-
-    /**
-     * Scans SQL without executing it.
-     *
-     * Returns whether every quote/comment/paren/bracket is closed, the last
-     * significant character, and the last word (used to spot trailing
-     * keywords). Quoted values are treated as complete operands, so
-     * `select 'hi'` is finished.
-     */
-    function scanSQL(source) {
-        let state = "normal";
-        let blockDepth = 0;
-        let dollarTag = null;
-        let escapeString = false;
-        let parens = 0;
-        let brackets = 0;
-        let lastChar = "";
-        let token = "";
-        let inWord = false;
-        // The last few words (in lower case) and other characters, in order.
-        let recent = [];
-
-        const endWord = () => {
-            inWord = false;
-        };
-        const add = (piece) => {
-            recent = [...recent.slice(-2), piece];
-        };
-
-        for (let i = 0; i < source.length; i += 1) {
-            const char = source[i];
-            const next = source[i + 1];
-
-            if (state === "line") {
-                if (char === "\n") {
-                    state = "normal";
-                }
-                continue;
-            }
-
-            if (state === "block") {
-                if (char === "/" && next === "*") {
-                    blockDepth += 1;
-                    i += 1;
-                } else if (char === "*" && next === "/") {
-                    blockDepth -= 1;
-                    i += 1;
-                    if (blockDepth === 0) {
-                        state = "normal";
-                    }
-                }
-                continue;
-            }
-
-            if (state === "single") {
-                if (escapeString && char === "\\") {
-                    i += 1;
-                } else if (char === "'") {
-                    if (next === "'") {
-                        i += 1;
-                    } else {
-                        state = "normal";
-                    }
-                }
-                continue;
-            }
-
-            if (state === "double") {
-                if (char === '"' && next === '"') {
-                    i += 1;
-                } else if (char === '"') {
-                    state = "normal";
-                }
-                continue;
-            }
-
-            if (state === "dollar") {
-                if (source.startsWith(dollarTag, i)) {
-                    i += dollarTag.length - 1;
-                    state = "normal";
-                    token = "";
-                    inWord = false;
-                }
-                continue;
-            }
-
-            if (char === "-" && next === "-") {
-                state = "line";
-                i += 1;
-                endWord();
-                continue;
-            }
-
-            if (char === "/" && next === "*") {
-                state = "block";
-                blockDepth = 1;
-                i += 1;
-                endWord();
-                continue;
-            }
-
-            if (char === "'") {
-                // E'...' strings honour backslash escapes; standard strings
-                // do not.
-                escapeString =
-                    /[eE]/.test(source[i - 1] || "") &&
-                    !/[A-Za-z0-9_$]/.test(source[i - 2] || "");
-                state = "single";
-                lastChar = char;
-                token = "";
-                inWord = false;
-                add(char);
-                continue;
-            }
-
-            if (char === '"') {
-                state = "double";
-                lastChar = char;
-                token = "";
-                inWord = false;
-                add(char);
-                continue;
-            }
-
-            // A $ inside a name, as in a$b, does not start a dollar quote.
-            if (char === "$" && !/[\w$\u0080-￿]/.test(source[i - 1] || "")) {
-                const match = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(
-                    source.slice(i),
-                );
-                if (match) {
-                    dollarTag = match[0];
-                    state = "dollar";
-                    i += dollarTag.length - 1;
-                    lastChar = char;
-                    token = "";
-                    inWord = false;
-                    add(char);
-                    continue;
-                }
-            }
-
-            if (char === "(") {
-                parens += 1;
-            } else if (char === ")") {
-                parens = Math.max(0, parens - 1);
-            } else if (char === "[") {
-                brackets += 1;
-            } else if (char === "]") {
-                brackets = Math.max(0, brackets - 1);
-            }
-
-            if (/\s/.test(char)) {
-                inWord = false;
-                continue;
-            }
-
-            lastChar = char;
-
-            if (/[A-Za-z_]/.test(char)) {
-                if (inWord) {
-                    token += char;
-                    recent[recent.length - 1] = token.toLowerCase();
-                } else {
-                    token = char;
-                    add(char.toLowerCase());
-                }
-                inWord = true;
-            } else {
-                token = "";
-                inWord = false;
-                add(char);
-            }
-        }
-
-        // A line comment is closed by the end of the buffer; block comments
-        // and quoted strings are not.
-        if (state === "line") {
-            state = "normal";
-        }
-
-        return {
-            balanced: state === "normal" && parens === 0 && brackets === 0,
-            lastChar,
-            lastToken: token.toLowerCase(),
-            recent,
-        };
-    }
-
-    function needsMoreInput(source) {
-        const { balanced, lastChar, lastToken, recent } = scanSQL(source);
-
-        if (!balanced) {
-            return true;
-        }
-        if (!lastChar || lastChar === ";") {
-            return false;
-        }
-        const endsWith = (ending) =>
-            ending.every(
-                (piece, i) => recent[recent.length - ending.length + i] === piece,
-            );
-        if (COMPLETE_ENDINGS.some(endsWith)) {
-            return false;
-        }
-        if (CONTINUATION_CHARS.has(lastChar)) {
-            return true;
-        }
-        return CONTINUATION_KEYWORDS.has(lastToken);
-    }
-
-    /* --------------------------------------------------------------------- */
-    /* SQL results                                                           */
-    /* --------------------------------------------------------------------- */
-
-    const NUMERIC_RE = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
-    // int8, int2, int4, oid, float4 and float8: right-aligned even when a
-    // value is not written as a plain number (NaN, Infinity).
-    const NUMBER_TYPES = new Set([20, 21, 23, 26, 700, 701]);
-
-    /** Width used for alignment; counted in code points, not UTF-16 units. */
-    function displayWidth(text) {
-        return [...text].length;
-    }
-
-    /** True for Date objects from any realm (page, worker, iframe). */
-    function isDate(value) {
-        return Object.prototype.toString.call(value) === "[object Date]";
-    }
-
-    function formatCell(value, maxCellChars) {
-        let text;
-
-        if (value === null || value === undefined) {
-            return "";
-        }
-
-        if (typeof value === "boolean") {
-            return value ? "t" : "f";
-        }
-
-        if (typeof value === "bigint") {
-            text = value.toString();
-        } else if (typeof value === "number") {
-            text = String(value);
-        } else if (isDate(value)) {
-            text = value
-                .toISOString()
-                .replace("T", " ")
-                .replace(/\.000Z$/, "+00")
-                .replace(/Z$/, "+00");
-        } else if (value instanceof Uint8Array) {
-            text = `\\x${Array.from(value, (byte) =>
-                byte.toString(16).padStart(2, "0"),
-            ).join("")}`;
-        } else if (Array.isArray(value)) {
-            text = `{${value
-                .map((item) => formatCell(item, maxCellChars))
-                .join(",")}}`;
-        } else if (typeof value === "object") {
-            text = JSON.stringify(value);
-        } else {
-            text = String(value);
-        }
-
-        text = text
-            .replace(/\r\n/g, "\\n")
-            .replace(/\n/g, "\\n")
-            .replace(/\r/g, "\\r")
-            .replace(/\t/g, "\\t");
-
-        if (displayWidth(text) > maxCellChars) {
-            text = `${[...text].slice(0, maxCellChars).join("")}…`;
-        }
-
-        return text;
-    }
-
-    /**
-     * Renders a psql-style ASCII table for one result set, stopping once the
-     * rendered table would exceed maxOutputChars. Returns the text and whether
-     * rows were omitted.
-     */
-    function formatTable(fields, rows, maxOutputChars) {
-        const maxCellChars = 500;
-        const names = fields.map((field) => String(field.name ?? ""));
-        const widths = names.map((name) => displayWidth(name));
-        const numeric = names.map(() => true);
-        const seen = names.map(() => false);
-        const values = [];
-        let truncated = false;
-
-        const rowLabel = (count) =>
-            `(${count} ${count === 1 ? "row" : "rows"})`;
-        // The count of every row, also when not all of them are shown.
-        const footer = rowLabel(rows.length);
-        const lineWidth = (columnWidths) =>
-            columnWidths.reduce((total, width) => total + width, 0) +
-            columnWidths.length * 3;
-
-        for (const row of rows) {
-            const raw = names.map((name, index) =>
-                Array.isArray(row) ? row[index] : row?.[name],
-            );
-            const cells = raw.map((value) => formatCell(value, maxCellChars));
-            const nextWidths = cells.map((cell, column) =>
-                Math.max(widths[column], displayWidth(cell)),
-            );
-            const nextCount = values.length + 1;
-
-            // Header + separator + rows, plus the footer and newlines.
-            const nextTotal =
-                (2 + nextCount) * lineWidth(nextWidths) +
-                displayWidth(footer) +
-                (nextCount + 2);
-
-            if (values.length > 0 && nextTotal > maxOutputChars) {
-                truncated = true;
-                break;
-            }
-
-            values.push(cells);
-            nextWidths.forEach((width, column) => {
-                widths[column] = width;
-            });
-
-            raw.forEach((value, column) => {
-                if (value === null || value === undefined) {
-                    return;
-                }
-                seen[column] = true;
-                if (typeof value === "number" || typeof value === "bigint") {
-                    return;
-                }
-                if (NUMBER_TYPES.has(fields[column].dataTypeID)) {
-                    return;
-                }
-                if (typeof value === "string" && NUMERIC_RE.test(value)) {
-                    return;
-                }
-                numeric[column] = false;
-            });
-        }
-
-        const rightAligned = numeric.map(
-            (isNumeric, column) => isNumeric && seen[column],
-        );
-        const pad = (text, width, right) => {
-            const fill = " ".repeat(Math.max(0, width - displayWidth(text)));
-            return right ? fill + text : text + fill;
-        };
-        const line = (cells) =>
-            cells
-                .map(
-                    (cell, column) =>
-                        ` ${pad(cell, widths[column], rightAligned[column])} `,
-                )
-                .join("|")
-                .replace(/\s+$/, "");
-
-        const output = [line(names)];
-        output.push(widths.map((width) => "-".repeat(width + 2)).join("+"));
-        for (const row of values) {
-            output.push(line(row));
-        }
-        output.push(footer);
-
-        return { text: output.join("\n"), truncated };
-    }
-
-    /** psql-style command tag for statements that do not return rows. */
-    function formatCommandTag(result) {
-        if (typeof result.tag === "string") {
-            return result.tag; // as Postgres sent it, such as "CREATE TABLE"
-        }
-        const command =
-            typeof result.command === "string"
-                ? result.command.toUpperCase()
-                : "";
-        if (!command) {
-            return "";
-        }
-
-        let count = 0;
-        if (Number.isFinite(result.rowCount)) {
-            count = result.rowCount;
-        } else if (Number.isFinite(result.affectedRows)) {
-            count = result.affectedRows;
-        }
-
-        if (command === "INSERT") {
-            return `INSERT 0 ${count}`;
-        }
-        if (
-            command === "UPDATE" ||
-            command === "DELETE" ||
-            command === "MERGE" ||
-            command === "COPY"
-        ) {
-            return `${command} ${count}`;
-        }
-        return command;
-    }
-
-    /** Formats a single PGlite result, staying within the console's budget. */
-    function formatResult(result, maxOutputChars) {
-        const fields = Array.isArray(result.fields) ? result.fields : [];
-        if (fields.length === 0) {
-            return { text: formatCommandTag(result), truncated: false };
-        }
-
-        const rows = Array.isArray(result.rows) ? result.rows : [];
-        return formatTable(fields, rows, maxOutputChars);
-    }
-
-    /* --------------------------------------------------------------------- */
-    /* PGlite runtime                                                        */
-    /* --------------------------------------------------------------------- */
-
-    // Known-good fallback. The latest PGlite release is resolved at startup;
-    // if it cannot be resolved or loaded, this version is used instead.
-    const FALLBACK_RUNTIME_VERSION = "0.5.14";
-
-    const META_HELP = `
-  \\?               show this help
-  \\l               list databases
-  \\c [name]        connect to another database
-  \\dn              list schemas
-  \\d [schema]      list relations (tables, views, indexes) in a schema`;
-
+    const STORAGE_NAME = "postgres-repl";
     const DEFAULT_DATABASE = "postgres";
 
-  const LIST_DATABASES_SQL = `
-    select
-      datname as name,
-      pg_get_userbyid(datdba) as owner,
-      pg_encoding_to_char(encoding) as encoding
-    from pg_database
-    order by datname`;
+    // Why a command is over although the server didn't finish it.
+    const STOPPED = new Error("Stopped, and connected again.");
+    const BROKEN = new Error("PostgreSQL broke down, and was started again.");
 
-  const LIST_SCHEMAS_SQL = `
-    select
-       n.nspname as name,
-       pg_get_userbyid(n.nspowner) as owner
-    from pg_namespace n
-    order by 1`;
-
-  const LIST_RELATIONS_SQL = `
-    select c.relname as name,
-      case c.relkind
-        when 'r' then 'table'
-        when 'i' then 'index'
-        when 'S' then 'sequence'
-        when 't' then 'TOAST table'
-        when 'v' then 'view'
-        when 'm' then 'materialized view'
-        when 'c' then 'composite type'
-        when 'f' then 'foreign table'
-        when 'p' then 'partitioned table'
-        when 'I' then 'partitioned index'
-        else c.relkind::text
-      end as type
-    from pg_class c
-    join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = coalesce(nullif($1, ''), current_schema())`;
-
+    let ui = null;
+    let server = null;
+    // What PGlite needs, downloaded once for all servers.
     let runtime = null;
-    let runtimeVersion = null;
-    let platformVersion = null;
 
-    // PGlite binds an instance to a single database, so switching databases
-    // means starting a new instance on the same cluster. The cluster is kept
-    // as a compressed dump in memory while the switch happens.
-    let loader = null;
-    let currentDatabase = DEFAULT_DATABASE;
+    let isStarted = false;
+    let ownsStorage = false;
+    // Is this server's data kept? Not in a second tab, for example.
+    let isSaved = false;
+    let database = DEFAULT_DATABASE;
+    // Of the transaction: I (none), T (open) or E (open, failed).
+    let status = "I";
+    let serverVersion = "";
+    // One line for every column, as after \x.
+    let isExpanded = false;
 
-    let forceFallback = false;
-    let triedFallback = false;
-    let attemptedVersion = null;
-    let importAttempt = 0;
+    /* --------------------------------------------------------------------- */
+    /* Server                                                                */
+    /* --------------------------------------------------------------------- */
 
-    function formatError(error) {
-        const message =
-            error && error.message ? error.message : String(error);
-        const lines = [
-            /^error\b/i.test(message) ? message : `ERROR:  ${message}`,
-        ];
-
-        if (error && error.detail && !message.includes(error.detail)) {
-            lines.push(`DETAIL:  ${error.detail}`);
-        }
-        if (error && error.hint && !message.includes(error.hint)) {
-            lines.push(`HINT:  ${error.hint}`);
-        }
-
-        return `${lines.join("\n")}\n`;
-    }
-
-    function formatNotice(notice) {
-        const severity = (notice.severity || "NOTICE").toUpperCase();
-        return `${severity}:  ${notice.message || ""}\n`;
-    }
-
-    function streamNotice(api, notice) {
-        api.write(formatNotice(notice), "notice");
-    }
-
-    /** Options shared by every PGlite call that renders rows. */
-    function queryOptions(api) {
+    async function downloadRuntime(onProgress) {
+        const received = {};
+        const download = async (name) => {
+            const file = await Repl.download(`${PGLITE_URL}/${name}`, {
+                onProgress(bytes) {
+                    received[name] = bytes;
+                    const sum = Object.values(received).reduce((a, b) => a + b);
+                    onProgress(sum / RUNTIME_BYTES);
+                },
+            });
+            return file.arrayBuffer();
+        };
+        const [pglite, initdb, fsBundle] = await Promise.all(
+            ["pglite.wasm", "initdb.wasm", "pglite.data"].map(download),
+        );
         return {
-            rowMode: "array",
-            onNotice: (notice) => streamNotice(api, notice),
+            pgliteWasmModule: await WebAssembly.compile(pglite),
+            initdbWasmModule: await WebAssembly.compile(initdb),
+            fsBundle,
         };
     }
 
-    /**
-     * Writes a result set as a psql-style block. Returns false when the
-     * output budget has run out, so nothing more should be written.
-     */
-    function writeResult(api, result) {
-        if (api.remainingOutput() <= 0) {
-            api.markTruncated();
-            return false;
-        }
-
-        const { text, truncated } = formatResult(
-            result,
-            api.remainingOutput(),
-        );
-        if (text) {
-            api.write(`${text}\n`, "stdout");
-        }
-        if (truncated) {
-            api.markTruncated();
-            return false;
-        }
-        return true;
+    // Starts a server for a database, and ends the one before. copy: the bytes
+    // of a data directory to start from, for what is only in memory.
+    async function openDatabase(name, copy) {
+        server?.end();
+        server = Repl.startPostgresServer();
+        await call("open", {
+            loaderUrl: `${PGLITE_URL}/index.js`,
+            ...runtime,
+            database: name,
+            dataDir: isSaved ? `idb://${STORAGE_NAME}` : undefined,
+            loadDataDir: copy,
+        });
+        database = name;
+        status = "I";
     }
 
-    /** Writes each result set as a psql-style block. */
-    function writeResults(api, results) {
-        for (const result of results) {
-            if (!writeResult(api, result)) {
-                return;
-            }
-        }
-    }
-
-    /**
-     * Runs SQL as psql shows it: results, notices and an error in the order
-     * Postgres sends them, values in Postgres's own text (dates in the
-     * session's time zone, BC dates, arrays, json), and whole command tags.
-     */
-    async function runSQL(sql, api) {
-        let messages;
+    // For calls that only fail if the server is stopped or breaks down.
+    async function call(name, argument) {
         try {
-            ({ messages } = await runtime.execProtocol(
-                loader.protocol.serialize.query(sql),
-                { throwOnError: false },
-            ));
+            return await server.call(name, argument);
         } catch (error) {
-            api.write(formatError(error), "stderr");
+            if (error === STOPPED) {
+                throw error;
+            }
+            console.error(error);
+            throw BROKEN;
+        }
+    }
+
+    // Runs one statement and resolves to the server's replies.
+    async function query(text, { rows, maxChars = Infinity } = {}) {
+        const answer = await call("query", { sql: text, rows, maxChars });
+        status = answer.status;
+        return answer.replies;
+    }
+
+    async function save() {
+        if (!isSaved) {
             return;
         }
-
-        let result = null; // the statement whose rows are arriving
-        for (const message of messages) {
-            switch (message.name) {
-                case "rowDescription":
-                    result = { fields: message.fields, rows: [] };
-                    break;
-                case "dataRow":
-                    result?.rows.push(message.fields);
-                    break;
-                case "commandComplete":
-                    if (!writeResult(api, { ...result, tag: message.text })) {
-                        return;
-                    }
-                    result = null;
-                    break;
-                case "notice":
-                    streamNotice(api, message);
-                    break;
-                case "error":
-                    api.write(formatError(message), "stderr");
-                    result = null;
-                    break;
-            }
+        if (status === "I") {
+            // Without this, the numbers of serial columns jump ahead by up to
+            // 32 when the databases are opened again.
+            await query("checkpoint");
         }
+        await server.call("save");
     }
 
-    async function renderQuery(sql, params, api, emptyNote) {
+    async function startAgain(reason) {
         try {
-            const result = await runtime.query(sql, params, queryOptions(api));
-            if (emptyNote && result.rows.length === 0) {
-                api.note(emptyNote);
-                return;
-            }
-            writeResults(api, [result]);
-        } catch (error) {
-            api.write(formatError(error), "stderr");
-        }
-    }
-
-    function setPrompt(database) {
-        engine.prompt = `${database}=#`;
-        engine.continuationPrompt = `${database}-#`;
-    }
-
-    /** psql folds unquoted identifiers to lower case; quoted ones are kept. */
-    function databaseName(argument) {
-        const quoted = /^"([\s\S]*)"$/.exec(argument);
-        if (quoted) {
-            return quoted[1];
-        }
-        if (/\s/.test(argument)) {
-            return null;
-        }
-        return argument.toLowerCase();
-    }
-
-    async function createPGliteInstance(options) {
-        if (typeof loader.PGlite.create === "function") {
-            return await loader.PGlite.create(options ?? {});
-        }
-        const instance = new loader.PGlite(options ?? {});
-        await instance.waitReady;
-        return instance;
-    }
-
-    /** Refuses databases that are missing or not accepting connections. */
-    async function databaseInfo(name) {
-        const result = await runtime.query(
-            "select datallowconn from pg_database where datname = $1",
-            [name],
-        );
-        return result.rows[0] ?? null;
-    }
-
-    /** Reopens the cluster on another database, carrying the data across. */
-    async function connectDatabase(argument, api) {
-        const name = databaseName(argument);
-        if (!name) {
-            api.write("\\c: expected a single database name.\n", "stderr");
+            await openDatabase(isSaved ? database : DEFAULT_DATABASE);
+        } catch {
+            isStarted = false;
+            ui.died("Couldn't start PostgreSQL again.");
             return;
         }
+        const kept = isSaved
+            ? "What this command changed is undone. Everything committed before is still there."
+            : "This tab's tables were only in memory, and are gone.";
+        ui.note(`${reason.message} ${kept}`);
+    }
 
-        if (name === currentDatabase) {
-            api.note(`You are already connected to database "${name}".`);
-            return;
-        }
+    let lastTurn = Promise.resolve();
+    // A command or an action is running that can be stopped.
+    let canStop = false;
 
-        try {
-            const info = await databaseInfo(name);
-            if (!info) {
-                api.write(
-                    `ERROR:  database "${name}" does not exist\n`,
-                    "stderr",
-                );
-                return;
+    // Runs a command, or an action of the panel, when the one before is over.
+    function inTurn(task) {
+        const run = async () => {
+            if (!isStarted) {
+                throw new Error("Postgres isn't running.");
             }
-            if (!info.datallowconn) {
-                api.write(
-                    `ERROR:  database "${name}" is not currently accepting connections\n`,
-                    "stderr",
-                );
-                return;
-            }
-        } catch (error) {
-            api.write(formatError(error), "stderr");
-            return;
-        }
-
-        api.note(`Connecting to database "${name}"…`);
-
-        let dump;
-        try {
-            dump = await runtime.dumpDataDir("auto");
-        } catch (error) {
-            api.write(formatError(error), "stderr");
-            return;
-        }
-
-        const previous = currentDatabase;
-        try {
-            await runtime.close();
-        } catch (error) {
-            console.warn("Couldn't close the previous PGlite instance.", error);
-        }
-
-        try {
-            runtime = await createPGliteInstance({
-                loadDataDir: dump,
-                database: name,
-            });
-        } catch (error) {
-            api.write(formatError(error), "stderr");
-            // Reopen the previous database so the console stays usable.
+            canStop = true;
             try {
-                runtime = await createPGliteInstance({
-                    loadDataDir: dump,
-                    database: previous,
-                });
-                api.note(`Stayed connected to database "${previous}".`);
-            } catch (restoreError) {
-                runtime = null;
-                api.write(formatError(restoreError), "stderr");
+                await task();
+            } catch (error) {
+                if (error !== STOPPED && error !== BROKEN) {
+                    throw error;
+                }
+                canStop = false;
+                await startAgain(error);
+            } finally {
+                canStop = false;
+                showPrompt();
             }
+        };
+        lastTurn = lastTurn.then(run, run);
+        return lastTurn;
+    }
+
+    // As in psql, with a mark for an open transaction, and for a failed one.
+    function showPrompt() {
+        const mark = { I: "", T: "*", E: "!" }[status];
+        ui.setPrompt(`${database}=${mark}#`, `${database}-${mark}#`);
+    }
+
+    async function interrupt() {
+        if (!canStop || !server.isBusy()) {
+            return;
+        }
+        if (!isSaved) {
+            const question =
+                "This tab's tables are only in memory. Stopping deletes them. Stop?";
+            if (!global.confirm(question)) {
+                return;
+            }
+            // The answer may have arrived while the question was open.
+            await new Promise((resolve) => setTimeout(resolve));
+        }
+        if (canStop && server.isBusy()) {
+            server.end(STOPPED);
+        }
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Statements                                                            */
+    /* --------------------------------------------------------------------- */
+
+    // Runs a script as psql does: one statement after the other, also after an
+    // error. Each is a transaction of its own unless the script says otherwise.
+    // Resolves to the number of statements and errors. quiet: without tags
+    // such as "INSERT 0 1".
+    async function runScript(script, { quiet = false } = {}) {
+        const parts = sql.splitScript(script);
+        let errors = 0;
+        for (const { command, sql: text, rows } of parts) {
+            if (command) {
+                await runCommand(command);
+            } else {
+                const replies = await query(text, {
+                    rows,
+                    maxChars: ui.remainingOutput(),
+                });
+                replies.forEach((reply) => showReply(reply, text, quiet));
+                errors += replies.filter(({ name }) => name === "error").length;
+            }
+        }
+        await save();
+        return { statements: parts.length, errors };
+    }
+
+    function showReply(reply, text, quiet) {
+        switch (reply.name) {
+            case "table":
+                showResult(reply);
+                break;
+            case "copy":
+                ui.write(reply.text);
+                break;
+            case "tag":
+                if (!quiet) {
+                    ui.write(`${reply.text}\n`);
+                }
+                break;
+            case "notice":
+                ui.write(sql.formatMessage(reply), "notice");
+                break;
+            case "error":
+                ui.write(sql.formatMessage(reply, text), "stderr");
+                break;
+            case "notification":
+                ui.write(
+                    `Notification on "${reply.channel}": ${reply.payload || "(empty)"}\n`,
+                    "notice",
+                );
+                break;
+        }
+    }
+
+    function showResult(result) {
+        const format = isExpanded ? sql.formatRecords : sql.formatTable;
+        const { text, shown } = format(result, ui.remainingOutput());
+        // Records are for narrow screens, so they may wrap.
+        ui.write(text, isExpanded ? "stdout" : "table");
+        if (shown < result.rowCount) {
+            ui.markTruncated();
+        }
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Backslash commands                                                    */
+    /* --------------------------------------------------------------------- */
+
+    const COMMAND_HELP = [
+        ["\\?", "Show these commands"],
+        ["\\l", "List databases"],
+        ["\\c NAME", "Connect to another database"],
+        ["\\dn", "List schemas"],
+        ["\\d", "List tables, views and sequences"],
+        ["\\d NAME", "Describe a table, or list a schema"],
+        ["\\dt \\dv \\di", "List only tables, views or indexes"],
+        ["\\x", "One line per column, for wide rows"],
+        ["\\conninfo", "Show the connection"],
+    ];
+
+    const LIST_DATABASES = `
+        select datname as name, pg_get_userbyid(datdba) as owner,
+            pg_encoding_to_char(encoding) as encoding
+        from pg_database
+        order by 1`;
+
+    const LIST_SCHEMAS = `
+        select nspname as name, pg_get_userbyid(nspowner) as owner
+        from pg_namespace
+        where nspname !~ '^pg_' and nspname <> 'information_schema'
+        order by 1`;
+
+    // By the letter that lists them: \dt, \dv and so on.
+    const RELATION_KINDS = { t: "rp", v: "v", m: "m", i: "iI", s: "S" };
+
+    const RELATION_TYPE = `
+        case c.relkind
+            when 'r' then 'table'
+            when 'p' then 'partitioned table'
+            when 'v' then 'view'
+            when 'm' then 'materialized view'
+            when 'i' then 'index'
+            when 'I' then 'partitioned index'
+            when 'S' then 'sequence'
+            when 'f' then 'foreign table'
+            when 'c' then 'composite type'
+            when 't' then 'TOAST table'
+        end`;
+
+    // Those that need no schema in front, or those of a name or a schema.
+    const listRelations = (kinds, name) => `
+        select n.nspname as schema, c.relname as name, ${RELATION_TYPE} as type
+        from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where strpos(${sql.quote(kinds)}, c.relkind::text) > 0
+            and ${
+                name
+                    ? `${sql.quote(name)} in (n.nspname, c.relname)`
+                    : `pg_table_is_visible(c.oid) and n.nspname <> 'pg_catalog'`
+            }
+        order by 1, 2`;
+
+    const findRelation = (name) => `
+        select c.oid, ${RELATION_TYPE}, n.nspname, c.relname
+        from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where c.oid = to_regclass(${sql.quote(name)})`;
+
+    const listColumns = (oid) => `
+        select a.attname as column,
+            format_type(a.atttypid, a.atttypmod) as type,
+            case when a.attnotnull then 'not null' end as nullable,
+            case
+                when a.attidentity <> '' then 'generated as identity'
+                when a.attgenerated <> ''
+                    then 'generated as ' || pg_get_expr(d.adbin, d.adrelid)
+                else pg_get_expr(d.adbin, d.adrelid)
+            end as default
+        from pg_attribute a
+            left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+        where a.attrelid = ${oid} and a.attnum > 0 and not a.attisdropped
+        order by a.attnum`;
+
+    // Not the "not null" ones, which are in the list of columns.
+    const listConstraints = (oid) => `
+        select conname as constraint, pg_get_constraintdef(oid) as definition
+        from pg_constraint
+        where conrelid = ${oid} and contype <> 'n'
+        order by 1`;
+
+    // Not those that belong to a constraint.
+    const listIndexes = (oid) => `
+        select indexrelid::regclass as index, pg_get_indexdef(indexrelid) as definition
+        from pg_index
+        where ${oid} in (indrelid, indexrelid)
+            and not exists (select from pg_constraint where conindid = indexrelid)
+        order by 1`;
+
+    // Names are in lower case, unless they are quoted.
+    function plainName(argument) {
+        const quoted = /^"(.*)"$/s.exec(argument);
+        return quoted ? quoted[1].replaceAll('""', '"') : argument.toLowerCase();
+    }
+
+    // Runs a query of ours and shows the result, or `none` if it is empty.
+    async function showQuery(text, none = "") {
+        const replies = await query(text);
+        const [{ rows }] = replies;
+        if (rows?.length === 0) {
+            if (none) {
+                ui.note(none);
+            }
+        } else {
+            replies.forEach((reply) => showReply(reply, text));
+        }
+    }
+
+    async function describe(argument) {
+        const [{ rows: [relation] = [] }] = await query(findRelation(argument));
+        if (!relation) {
+            await showQuery(
+                listRelations("rpvmSf", plainName(argument)),
+                `Didn't find a table or a schema named ${argument}.`,
+            );
+            return;
+        }
+        const [oid, type, schema, name] = relation;
+        ui.write(`${type} ${schema}.${name}\n`);
+        await showQuery(listColumns(oid));
+        await showQuery(listConstraints(oid));
+        await showQuery(listIndexes(oid));
+    }
+
+    async function connect(argument) {
+        if (status === "E") {
+            // Nothing works in a failed transaction, and it is lost anyway.
+            await query("rollback");
+        }
+        const name = plainName(argument);
+        const [{ rows: [found] = [] }] = await query(
+            `select datallowconn from pg_database where datname = ${sql.quote(name)}`,
+        );
+        if (!found) {
+            ui.write(`ERROR:  database "${name}" does not exist\n`, "stderr");
+            return;
+        }
+        if (found[0] === "f") {
+            ui.write(`ERROR:  database "${name}" doesn't accept connections\n`, "stderr");
             return;
         }
 
-        currentDatabase = name;
-        setPrompt(name);
-        api.note(`You are now connected to database "${name}".`);
-    }
-
-    async function showConninfo(api) {
+        const previous = database;
+        await save();
+        const copy = isSaved
+            ? undefined
+            : await (await call("copyDataDirectory")).arrayBuffer();
         try {
-            const result = await runtime.query(
-                "select current_database() as database, current_user as username",
-            );
-            const { database, username } = result.rows[0];
-            api.note(
-                `You are connected to database "${database}" as user "${username}".`,
-            );
+            await openDatabase(name, copy);
         } catch (error) {
-            api.write(formatError(error), "stderr");
+            if (error === STOPPED) {
+                throw error;
+            }
+            ui.write(`ERROR:  database "${name}" can't be opened\n`, "stderr");
+            await openDatabase(previous, copy);
         }
+        showConnection();
     }
 
-    async function runMetaCommand(source, api) {
-        const match = /^\\([^\s]+)(?:\s+([\s\S]*))?$/.exec(source.trim());
-        if (!match) {
-            api.write("invalid command. Use \\? for help.\n", "stderr");
+    function showConnection() {
+        const place = isSaved ? "saved in this browser" : "only in memory";
+        ui.note(`You are connected to database "${database}", ${place}.`);
+    }
+
+    async function runCommand(line) {
+        // People end these with a semicolon too, and psql adds a + for more
+        // detail, which there isn't here.
+        const [, name, argument] = /^\\(\S*?)\+?(?:\s+(.*?))?[\s;]*$/s.exec(line);
+        const kinds = /^d([tvmis])$/.exec(name);
+        if (kinds) {
+            // psql's way to say "all in this schema"
+            const schema = argument?.replace(/\.\*$/, "");
+            await showQuery(
+                listRelations(RELATION_KINDS[kinds[1]], schema && plainName(schema)),
+                "Didn't find any.",
+            );
             return;
         }
-
-        const name = match[1].replace(/\+$/, "");
-        const argument = (match[2] || "").trim();
 
         switch (name) {
             case "?":
-                api.write(`${META_HELP}\n`, "stdout");
-                return;
+                ui.write(
+                    COMMAND_HELP.map(
+                        ([keys, effect]) => `${keys.padEnd(12)}${effect}\n`,
+                    ).join(""),
+                );
+                break;
             case "l":
-                await renderQuery(LIST_DATABASES_SQL, [], api);
-                return;
+                await showQuery(LIST_DATABASES);
+                break;
             case "c":
             case "connect":
                 if (argument) {
-                    await connectDatabase(argument, api);
+                    await connect(argument);
                 } else {
-                    await showConninfo(api);
+                    showConnection();
                 }
-                return;
+                break;
+            case "conninfo":
+                showConnection();
+                break;
             case "dn":
-                await renderQuery(
-                    LIST_SCHEMAS_SQL,
-                    [],
-                    api,
-                    "Did not find any schemas.",
-                );
-                return;
+                await showQuery(LIST_SCHEMAS);
+                break;
             case "d":
-                await renderQuery(
-                    LIST_RELATIONS_SQL,
-                    [argument],
-                    api,
-                    argument
-                        ? `Did not find any relations in schema "${argument}".`
-                        : "Did not find any relations in the current schema.",
-                );
-                return;
+                if (argument) {
+                    await describe(argument);
+                } else {
+                    await showQuery(
+                        listRelations("rpvmSf"),
+                        "There are no tables yet.",
+                    );
+                }
+                break;
+            case "x":
+                isExpanded = argument ? argument === "on" : !isExpanded;
+                ui.note(`Expanded display is ${isExpanded ? "on" : "off"}.`);
+                break;
+            case "q":
+                ui.note("There is nothing to quit. Just close the tab.");
+                break;
+            case "restrict":
+            case "unrestrict":
+                break; // around what pg_dump writes; nothing to do here
             default:
-                api.write(
-                    `invalid command \\${name}. Use \\? for help.\n`,
-                    "stderr",
-                );
+                ui.write(`Unknown command \\${name}. Try \\? for help.\n`, "stderr");
         }
     }
 
-    async function initRuntime(api, fallback) {
-        let version = null;
+    /* --------------------------------------------------------------------- */
+    /* Panel                                                                 */
+    /* --------------------------------------------------------------------- */
 
-        const resolveStep = api.addStep("Resolve the latest PGlite release");
-        if (fallback) {
-            version = FALLBACK_RUNTIME_VERSION;
-            api.complete(
-                resolveStep,
-                `Using PGlite ${version} (latest failed)`,
-            );
-        } else {
-            api.activate(resolveStep);
-            try {
-                version = await api.resolveLatestNpmVersion(
-                    "@electric-sql/pglite",
-                    "PGlite",
-                );
-                api.complete(resolveStep, `Resolved PGlite ${version} (latest)`);
-            } catch (error) {
-                console.warn(
-                    `Couldn't resolve the latest PGlite; using ${FALLBACK_RUNTIME_VERSION}.`,
-                    error,
-                );
-                version = FALLBACK_RUNTIME_VERSION;
-                forceFallback = true;
-                api.complete(
-                    resolveStep,
-                    `Using PGlite ${version} (latest lookup failed)`,
-                );
-            }
-        }
-
-        attemptedVersion = version;
-
-        const baseUrl = `https://cdn.jsdelivr.net/npm/@electric-sql/pglite@${version}/dist`;
-        const steps = api.addSteps([
-            `Download the PGlite ${version} loader from cdn.jsdelivr.net`,
-            "Download pglite.wasm, pglite.data, and initdb.wasm (~18 MB), then start PostgreSQL",
-            "Verify the PostgreSQL server",
-        ]);
-
-        api.activate(steps[0]);
-        // A failed dynamic import is cached in the module map, so retries use
-        // a distinct URL. The relative wasm/data URLs still resolve normally.
-        const loaderUrl = `${baseUrl}/index.js${
-            importAttempt === 0 ? "" : `?retry=${importAttempt}`
-        }`;
-        importAttempt += 1;
-
-        loader = await import(loaderUrl);
-        api.complete(steps[0], `Downloaded the PGlite ${version} loader`);
-
-        api.activate(steps[1]);
-        const instance = await createPGliteInstance();
-        api.complete(
-            steps[1],
-            "Downloaded the runtime, started PostgreSQL",
+    // What the visitor has changed with SET, to be put back after something
+    // that changes settings itself, as pg_dump and the scripts it writes do.
+    async function readSettings() {
+        const replies = await query(
+            "select name, setting from pg_settings where source = 'session'",
         );
-
-        api.activate(steps[2]);
-        const result = await instance.query("select version() as version");
-
-        // A second, trivial round-trip before declaring the REPL ready.
-        await instance.query("select 1");
-
-        const detectedVersion =
-            result.rows[0].version.match(/^PostgreSQL\s+(\S+)/)?.[1] ||
-            result.rows[0].version;
-
-        runtime = instance;
-        runtimeVersion = version;
-        platformVersion = detectedVersion;
-        currentDatabase = DEFAULT_DATABASE;
-        setPrompt(DEFAULT_DATABASE);
-        api.complete(steps[2], `Verified PostgreSQL ${platformVersion}`);
+        return replies.find(({ name }) => name === "table")?.rows ?? [];
     }
+
+    async function restoreSettings(settings) {
+        await query("reset all");
+        for (const [name, value] of settings) {
+            await query(
+                `select set_config(${sql.quote(name)}, ${sql.quote(value)}, false)`,
+            );
+        }
+    }
+
+    const openFile = {
+        label: "Open a .sql file",
+        detail: "Runs it in the database you are connected to",
+        async run() {
+            const [file] = await Repl.pickFiles();
+            if (!file) {
+                return;
+            }
+            await inTurn(async () => {
+                ui.note(`Running ${file.name}…`);
+                const settings = await readSettings();
+                const { statements, errors } = await runScript(await file.text(), {
+                    quiet: true,
+                });
+                await restoreSettings(settings);
+                ui.note(
+                    `Ran ${file.name}. Statements: ${statements}, errors: ${errors}.`,
+                );
+            });
+        },
+    };
+
+    const exportDatabase = {
+        label: "Export as SQL",
+        detail: "The database you are connected to, as pg_dump writes it",
+        run: () =>
+            inTurn(async () => {
+                if (status !== "I") {
+                    throw new Error("End the open transaction first, with commit or rollback.");
+                }
+                const settings = await readSettings();
+                let file;
+                try {
+                    file = await server.call("exportSQL", { toolsUrl: TOOLS_URL });
+                } catch (error) {
+                    if (error !== STOPPED) {
+                        await restoreSettings(settings);
+                    }
+                    throw error;
+                }
+                await restoreSettings(settings);
+                Repl.saveFile(`${database}.sql`, file);
+            }),
+    };
+
+    const deleteDatabases = {
+        label: "Delete saved databases",
+        danger: "Delete all databases and tables that are saved in this browser? This can't be undone.",
+        async run() {
+            server?.end();
+            await new Promise((resolve, reject) => {
+                const request = global.indexedDB.deleteDatabase(
+                    `/pglite/${STORAGE_NAME}`,
+                );
+                request.onsuccess = resolve;
+                request.onerror = () => reject(request.error);
+            });
+            global.location.reload();
+        },
+    };
 
     /* --------------------------------------------------------------------- */
     /* Engine                                                                */
     /* --------------------------------------------------------------------- */
 
-    const engine = {
+    async function start() {
+        const claim = await Repl.claimStorage("postgres");
+        ownsStorage = claim === "ours";
+        isSaved = ownsStorage;
+
+        const [downloading, starting] = ui.steps([
+            `Download PGlite ${PGLITE_VERSION} from cdn.jsdelivr.net`,
+            "Start PostgreSQL",
+        ]);
+        downloading.start();
+        runtime = await downloadRuntime((share) =>
+            downloading.progress(`${Math.round(100 * share)} %`),
+        );
+        downloading.done(`Downloaded PGlite ${PGLITE_VERSION}`);
+
+        starting.start();
+        let problem = {
+            ours: "",
+            elsewhere: "Postgres is open in another tab.",
+            unavailable: "This browser can't keep databases for this page.",
+        }[claim];
+        try {
+            await openDatabase(DEFAULT_DATABASE);
+        } catch (error) {
+            if (!isSaved) {
+                throw error;
+            }
+            // From disk, this always happens in WebKit.
+            problem =
+                global.location.protocol === "file:"
+                    ? "This browser can't keep databases for a page that was opened from disk."
+                    : `Couldn't open the databases saved in this browser. If that happens again after a reload, delete them under "more" to start over.`;
+            isSaved = false;
+            await openDatabase(DEFAULT_DATABASE);
+        }
+        const [{ rows }] = await query("show server_version");
+        serverVersion = rows[0][0];
+        starting.done(`Started PostgreSQL ${serverVersion}`);
+        isStarted = true;
+        if (problem) {
+            ui.write(
+                `${problem} This tab works in memory: its tables go when you leave.\n`,
+                "notice",
+            );
+        }
+    }
+
+    Repl.createConsole({
+        name: "postgres",
         prompt: "postgres=#",
         continuationPrompt: "postgres-#",
         inputLabel: "SQL statement",
         indentAfter: /[([{][ \t]*$/,
-        placeholder: "Initialising Postgres…",
-        unavailablePlaceholder: "Postgres unavailable",
-        initTitle: "PGlite initialisation",
-        initErrorMessage:
-            "Couldn't start PGlite. Check your connection and try again.",
-        clearNote:
-            "Console cleared. Tables and data from this session are still defined.",
-        meta: 'built with <a href="https://pglite.dev/" target="_blank" rel="noopener noreferrer">PGlite</a> <span class="repl-sep" aria-hidden="true">·</span> runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
-
-        async init(api) {
-            try {
-                await initRuntime(api, forceFallback);
-            } catch (error) {
-                // If the latest release failed to load, retry once with the
-                // known-good fallback release.
-                if (
-                    !triedFallback &&
-                    attemptedVersion !== FALLBACK_RUNTIME_VERSION
-                ) {
-                    triedFallback = true;
-                    forceFallback = true;
-                    api.resetInit();
-                    await initRuntime(api, true);
-                    return;
-                }
-                throw error;
-            }
+        downloadSize: "about 5 MB",
+        clearNote: "Cleared. Your tables are still there.",
+        get restartNote() {
+            return isSaved
+                ? "Saved databases stay. Open transactions and temporary tables go."
+                : "This tab's tables are only in memory, and go.";
         },
-
-        isIncomplete(source) {
-            return !source.trim().startsWith("\\") && needsMoreInput(source);
-        },
-
-        async submit(source, api) {
-            if (!runtime) {
-                throw new Error("Postgres is not ready.");
-            }
-
-            const trimmed = source.trim();
-            if (trimmed.startsWith("\\")) {
-                // Accept the psql habit of ending meta-commands with a
-                // semicolon, even though psql itself does not need one.
-                await runMetaCommand(trimmed.replace(/;\s*$/, ""), api);
-                return {};
-            }
-
-            const incomplete = needsMoreInput(source);
-            if (incomplete) {
-                return { incomplete: true };
-            }
-
-            await runSQL(source, api);
-            return {};
-        },
-
-        welcome() {
+        meta: 'built with <a href="https://pglite.dev/" target="_blank" rel="noopener noreferrer">PGlite</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
+        keys: [
+            ";", "'", "(", ")", "*", "=", ",", "_", '"', "\\", "<", ">", "%",
+            { label: "ctrl+c", key: "c", ctrl: true },
+        ],
+        examples: [
+            "create table notes (id serial primary key, body text);",
+            "insert into notes (body) values ('hello') returning *;",
+            "\\d notes",
+        ],
+        help: COMMAND_HELP,
+        get actions() {
             return [
-                `PGlite ${runtimeVersion} · PostgreSQL ${platformVersion} ready. Use `,
-                { code: "\\?" },
-                " for help.",
+                openFile,
+                exportDatabase,
+                ...(ownsStorage ? [deleteDatabases] : []),
             ];
         },
-    };
 
-    global.createReplConsole(engine);
+        start(api) {
+            ui = api;
+            lastTurn = start();
+            return lastTurn;
+        },
+        welcome() {
+            return [
+                `PostgreSQL ${serverVersion} is ready. `,
+                isSaved ? "Your tables are kept in this browser. " : "",
+                { code: "\\?" },
+                " lists the commands.",
+            ];
+        },
+        isIncomplete: sql.isUnfinished,
+        run: (source) => inTurn(() => runScript(source)),
+        interrupt,
+    });
 })(window);

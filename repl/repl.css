@@ -1,431 +1,429 @@
 /*
- * REPL console styles.
+ * REPL styles. Colours, the back link and the heading come from styles.css.
  *
- * The page frame (back link, heading, container width, page padding) comes
- * from styles.css / .page-config. Only the console itself lives here.
+ * The page is a column as high as the window, and the output takes what the
+ * rest leaves. console.js sets --visible-top and --visible-height (what an
+ * on-screen keyboard leaves of the window), --console-width (the width that
+ * the visitor chose) and --text-size.
  */
 
+/* ---- Page ---- */
+
+html:has(.page-repl) {
+    /* Pulling the page down must not reload it: that loses what is running. */
+    overscroll-behavior: none;
+    /* A container's own background doesn't reach beyond it. */
+    background: var(--bg);
+}
+
 .page-repl {
-    --error: #e07a7a;
-    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-}
-
-.repl-subtitle {
-    font-size: 0.78rem;
-    line-height: 1.6;
-    color: var(--dim);
-}
-
-.repl-frame {
+    --control: rgba(255, 255, 255, 0.36); /* 3:1 on the console */
+    container: page / size;
     position: relative;
-    width: 100%;
-    min-width: 0;
+    top: var(--visible-top, 0);
+    height: 100vh;
+    height: var(--visible-height, 100dvh);
+    min-height: 18rem; /* then the page scrolls */
+    padding: 1rem 1.5rem;
+}
+
+.page-repl .container {
+    display: flex;
+    flex-direction: column;
+    max-width: 72rem;
+}
+
+.repl-head {
+    display: flex;
+    align-items: baseline;
+    gap: 1.5rem;
+    padding-bottom: 0.9rem;
+}
+
+.page-repl .back,
+.page-repl h1 {
+    margin: 0;
 }
 
 .repl {
-    width: 100%;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: rgba(12, 13, 18, 0.72);
-    overflow: hidden;
-    transition:
-        border-color 0.2s ease,
-        box-shadow 0.2s ease;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    position: relative;
+    min-height: 0;
+    font-family: var(--mono);
+    font-size: 0.75rem;
 }
 
-.repl:focus-within {
-    border-color: var(--border-light);
-    box-shadow:
-        0 0 0 1px rgba(212, 175, 55, 0.06),
-        0 10px 40px rgba(0, 0, 0, 0.2);
+.repl [hidden] {
+    display: none !important; /* whatever the element's own display is */
 }
+
+/* For screen readers only. */
+.repl-unseen {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+.repl-console {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    overflow: hidden;
+    transition: border-color 0.2s ease;
+}
+
+.repl-console:focus-within {
+    border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+/* ---- Buttons ---- */
+
+.repl button {
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+}
+
+.repl button:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.repl :is(button, a, input, .repl-output, .repl-width):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.repl-toolbar,
+.repl .repl-run,
+.repl .repl-key,
+.repl .repl-button,
+.repl .repl-action {
+    font-size: 0.7rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+}
+
+.repl-toolbar,
+.repl .repl-run,
+.repl .repl-button {
+    text-transform: uppercase;
+}
+
+.repl .repl-button,
+.repl .repl-key,
+.repl .repl-tool {
+    color: var(--dim);
+    transition: color 0.2s ease;
+}
+
+.repl .repl-button {
+    min-height: 2.2rem;
+    padding: 0 0.9rem;
+}
+
+.repl .repl-run,
+.repl .repl-action {
+    border: 1px solid var(--control);
+    border-radius: 4px;
+    color: var(--muted);
+    transition:
+        color 0.2s ease,
+        border-color 0.2s ease;
+}
+
+@media (hover: hover) {
+    .repl button:is(.repl-button, .repl-tool):hover:not(:disabled) {
+        color: var(--accent);
+    }
+
+    .repl button:is(.repl-run, .repl-action, .repl-jump):hover:not(:disabled) {
+        border-color: var(--accent);
+        color: var(--accent);
+    }
+}
+
+/* ---- Toolbar ---- */
 
 .repl-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    padding: 0.5rem 0.9rem;
+    padding-left: 1.1rem;
     border-bottom: 1px solid var(--border);
     background: rgba(255, 255, 255, 0.015);
-}
-
-.repl-toolbar-actions {
-    display: flex;
-    align-items: center;
-    gap: 2rem;
-}
-
-.repl-toolbar-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    font-family: var(--mono);
-    font-size: 0.6rem;
-    font-weight: 500;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
     color: var(--dim);
 }
 
+.repl-state {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.repl-state-word {
+    color: var(--muted);
+    white-space: nowrap;
+}
+
 .repl-dot {
+    flex: none;
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--dim);
-    transition:
-        background-color 0.3s ease,
-        box-shadow 0.3s ease;
 }
 
-.repl[data-state="initialising"] .repl-dot {
-    background: var(--accent);
-    animation: repl-pulse 1.4s ease-in-out infinite;
-}
-
-.repl[data-state="ready"] .repl-dot {
+.repl:is([data-state="ready"], [data-state="running"]) .repl-dot {
     background: var(--success);
-    box-shadow: 0 0 6px rgba(76, 175, 80, 0.45);
 }
 
 .repl[data-state="error"] .repl-dot {
     background: var(--error);
 }
 
+.repl[data-busy] .repl-dot {
+    background: var(--accent);
+}
+
+.repl[data-busy] .repl-dot,
+.repl-step[data-state="active"] .repl-step-mark {
+    animation: repl-pulse 1.4s ease-in-out infinite;
+}
+
 @keyframes repl-pulse {
-    0%,
-    100% {
+    50% {
         opacity: 0.3;
     }
-    50% {
-        opacity: 1;
-    }
 }
 
-.repl-toolbar-btn {
-    border: 0;
-    background: none;
-    padding: 0.1rem 0;
-    font-family: var(--mono);
-    font-size: 0.6rem;
-    font-weight: 500;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--dim);
-    cursor: pointer;
-    transition: color 0.2s ease;
-}
+/* ---- Output ---- */
 
-@media (hover: hover) {
-    .repl-toolbar-btn:hover:not(:disabled) {
-        color: var(--accent);
-    }
-}
-
-.repl-toolbar-btn[aria-pressed="true"] {
-    color: var(--accent);
-}
-
-.repl-toolbar-btn:disabled {
-    opacity: 0.35;
-    cursor: default;
+.repl-view {
+    flex: 1;
+    position: relative;
+    min-height: 0;
+    font-size: var(--text-size, 0.8rem);
+    line-height: 1.6;
+    color: var(--fg);
 }
 
 .repl-output {
-    height: clamp(16rem, 50vh, 30rem);
-    min-height: clamp(8rem, 25vh, 12rem);
-    max-height: 75vh;
+    height: 100%;
     overflow: auto;
     overscroll-behavior: contain;
     padding: 1rem 1.1rem;
-    font-family: var(--mono);
-    font-size: 0.8rem;
-    line-height: 1.6;
-    color: var(--muted);
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+    scrollbar-color: var(--control) transparent;
 }
 
-.repl-resize-handle,
-.repl-width-resize-handle {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 4px;
-    background: transparent;
-    touch-action: none;
-    -webkit-user-select: none;
-    user-select: none;
-}
-
-.repl-resize-handle {
-    height: 1.5rem;
-    cursor: ns-resize;
-}
-
-.repl-width-resize-handle {
-    position: absolute;
-    top: 50%;
-    right: 0;
-    z-index: 1;
-    width: 2rem;
-    height: 4rem;
-    cursor: ew-resize;
-    transform: translate(50%, -50%);
-    /* Only the half outside the console takes the pointer, leaving the
-       output's scrollbar under the inner half usable. */
-    clip-path: inset(0 0 0 calc(50% - 2px));
-}
-
-.repl-resize-handle::before,
-.repl-width-resize-handle::before {
-    content: "";
-    width: 2.4rem;
-    height: 2px;
-    border-radius: 2px;
-    background: var(--border-light);
-    opacity: 0.7;
-    transition:
-        background-color 0.2s ease,
-        opacity 0.2s ease;
-}
-
-.repl-width-resize-handle::before {
-    transform: rotate(90deg);
-}
-
-@media (hover: hover) {
-    .repl-resize-handle:hover::before,
-    .repl-width-resize-handle:hover::before {
-        background: var(--accent);
-        opacity: 1;
-    }
-}
-
-.repl-resize-handle.is-resizing::before,
-.repl-width-resize-handle.is-resizing::before {
-    background: var(--accent);
-    opacity: 1;
-}
-
-.repl-output::-webkit-scrollbar {
-    width: 9px;
-    height: 9px;
-}
-
-.repl-output::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.12);
-    border: 2px solid transparent;
-    border-radius: 9px;
-    background-clip: padding-box;
-}
-
-/* A terminal for full-screen programs, in the place of the output. It is
-   always laid out, since it also tells how many characters fit. */
-.repl-screen {
-    position: absolute;
-    left: 1px;
-    right: 1px;
-    visibility: hidden;
-    padding: 1rem 0.5rem 0 1.1rem;
-}
-
-#repl-terminal {
-    height: 100%;
-    overflow: hidden;
-}
-
-/* Show the console's own background, not xterm.js's black. */
-.repl-screen .xterm .xterm-viewport {
-    background-color: transparent;
-    scrollbar-width: thin;
-}
-
-.repl-has-screen .repl-screen {
-    visibility: visible;
-}
-
-.repl-has-screen .repl-output {
-    visibility: hidden;
-}
-
-/* Keys that touch keyboards don't have. */
-.repl-keys {
-    display: none;
-    justify-content: space-between;
-    padding: 0 0.3rem;
-    border-top: 1px solid var(--border);
-}
-
-.repl-keys .repl-toolbar-btn {
-    min-width: 40px;
-    min-height: 44px;
-    padding: 0 0.4rem;
-    font-size: 0.7rem;
-    letter-spacing: 0.08em;
-}
-
-.repl-line {
+.repl-block {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
 
-.repl-output-nowrap .repl-line,
-.repl-output-nowrap .repl-init-label {
+.repl-nowrap .repl-block {
     white-space: pre;
     overflow-wrap: normal;
 }
 
-/* A line of a terminal, which may be empty. */
-.repl-row {
-    min-height: 1.6em;
+.repl .repl-table {
+    overflow-x: auto;
+    white-space: pre;
+    overflow-wrap: normal;
+    scrollbar-width: thin;
 }
 
-.repl-echo {
-    margin-top: 0.75rem;
-    color: var(--fg);
+.repl-output img {
+    max-width: 100%;
 }
 
-.repl-echo:first-child {
-    margin-top: 0;
-}
-
-.repl-echo-prompt {
-    color: var(--accent);
-    opacity: 0.85;
-    user-select: none;
-}
-
-.repl-stdout {
-    color: var(--fg);
-}
-
-.repl-stderr {
+.repl-stderr,
+.repl-problem {
     color: var(--error);
 }
 
-.repl-notice {
+.repl-notice,
+.repl-note,
+.repl-log {
     color: var(--dim);
 }
 
-.repl-note {
-    margin-top: 0.6rem;
-    font-size: 0.72rem;
-    color: var(--dim);
+.repl-block:is(.repl-note, .repl-problem, .repl-log, .repl-examples) {
+    font-size: 0.9em;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
-.repl-note:first-child {
-    margin-top: 0;
+.repl-block + :is(.repl-echo, .repl-note, .repl-problem, .repl-examples),
+.repl-table + .repl-table {
+    margin-top: 0.75rem;
 }
 
 .repl-note code {
     padding: 0 0.25em;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-light);
     border-radius: 3px;
-    background: rgba(255, 255, 255, 0.04);
-    font-family: var(--mono);
-    font-size: 0.95em;
+    font: inherit;
     color: var(--muted);
 }
 
-.repl-init {
-    margin-bottom: 0.4rem;
-    font-size: 0.72rem;
-    line-height: 1.7;
-    color: var(--muted);
+.repl .repl-action {
+    min-height: 1.8rem;
+    margin-left: 0.4rem;
+    padding: 0 0.6rem;
+    vertical-align: middle;
 }
 
-.repl-init-title {
-    margin-bottom: 0.35rem;
-    font-size: 0.6rem;
-    font-weight: 500;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--dim);
-}
-
-.repl-init-step {
+.repl-examples {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
-    min-width: 0;
 }
 
-.repl-init-step[data-state="pending"] {
-    opacity: 0.5;
+.repl-examples .repl-action {
+    margin: 0;
+    font-size: inherit;
+    font-weight: inherit;
+    letter-spacing: inherit;
 }
 
-.repl-init-mark {
-    flex: none;
-    width: 1em;
-    text-align: center;
-    color: var(--dim);
+.repl-echo {
+    position: relative;
+    padding-right: 6.5rem;
 }
 
-.repl-init-step[data-state="active"] .repl-init-mark {
+.repl-source > span::before {
+    content: attr(data-prompt) " ";
     color: var(--accent);
-    animation: repl-pulse 1.2s ease-in-out infinite;
 }
 
-.repl-init-step[data-state="done"] .repl-init-mark {
-    color: var(--success);
+.repl-echo-tools {
+    position: absolute;
+    top: 0;
+    right: 0;
+    white-space: nowrap;
+    -webkit-user-select: none;
+    user-select: none;
 }
 
-.repl-init-step[data-state="error"] .repl-init-mark,
-.repl-init-step[data-state="error"] .repl-init-label {
-    color: var(--error);
+.repl .repl-tool {
+    padding: 0 0.4rem;
+    font-size: 0.7rem;
 }
 
-.repl-init-label {
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-
-.repl-init-error {
-    margin-top: 0.55rem;
-    font-size: 0.72rem;
-    color: var(--error);
-}
-
-.repl-retry {
-    margin-left: 0.5rem;
-    padding: 0.12rem 0.4rem;
-    border: 1px solid currentColor;
-    border-radius: 3px;
-    background: none;
-    font-family: var(--mono);
-    font-size: 0.6rem;
-    font-weight: 500;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--error);
-    cursor: pointer;
-    transition: background-color 0.2s ease;
+/* A long command that doesn't wrap goes under the buttons. Hide one line of it,
+   in the colour of the console, which is see-through itself. */
+.repl-nowrap .repl-tool {
+    background:
+        linear-gradient(var(--panel), var(--panel)) center / 100% 1.3rem no-repeat,
+        linear-gradient(var(--bg), var(--bg)) center / 100% 1.3rem no-repeat;
 }
 
 @media (hover: hover) {
-    .repl-retry:hover:not(:disabled) {
-        background: rgba(224, 122, 122, 0.1);
+    .repl-echo:not(:hover) .repl-tool {
+        opacity: 0;
     }
 }
 
-.repl-retry:disabled {
-    opacity: 0.4;
-    cursor: default;
+.repl .repl-jump {
+    position: absolute;
+    right: 1.1rem;
+    bottom: 0.7rem;
+    min-height: 1.8rem;
+    padding: 0 0.7rem;
+    border: 1px solid var(--control);
+    border-radius: 4px;
+    background: var(--bg);
+    font-size: 0.7rem;
+    color: var(--muted);
 }
 
-.repl-input-row {
+.repl-step {
     display: flex;
-    align-items: flex-start;
     gap: 0.5rem;
-    padding: 0.7rem 1.1rem 0.8rem;
+}
+
+.repl-step-mark {
+    flex: none;
+    width: 1em;
+    text-align: center;
+}
+
+.repl-step[data-state="active"] {
+    color: var(--fg);
+}
+
+.repl-step[data-state="active"] .repl-step-mark {
+    color: var(--accent);
+}
+
+.repl-step[data-state="done"] .repl-step-mark {
+    color: var(--success);
+}
+
+.repl-step[data-state="error"] {
+    color: var(--error);
+}
+
+.repl-step-progress {
+    flex: none;
+    color: var(--muted);
+}
+
+/* A full-screen program, over the output. */
+.repl-screen {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    padding: 1rem 0.5rem 0 1.1rem;
+}
+
+.repl[data-screen] .repl-screen {
+    visibility: visible;
+}
+
+.repl[data-screen] :is(.repl-output, .repl-jump) {
+    visibility: hidden;
+}
+
+/* ---- Input ---- */
+
+.repl-entry {
     border-top: 1px solid var(--border);
     background: rgba(8, 9, 12, 0.35);
 }
 
+.repl-form {
+    display: flex;
+    flex: 1;
+    align-items: flex-end; /* the button stays next to the last line */
+    gap: 0.6rem;
+    min-width: 0;
+    padding: 0.7rem 1.1rem;
+}
+
+.repl-prompt,
+.repl-input {
+    align-self: flex-start;
+    margin-block: 0.15rem;
+    font-size: var(--text-size, 0.8rem);
+    line-height: 1.6;
+}
+
 .repl-prompt {
     flex: none;
-    font-family: var(--mono);
-    font-size: 0.8rem;
-    line-height: 1.6;
     color: var(--accent);
     user-select: none;
 }
@@ -433,216 +431,372 @@
 .repl-input {
     flex: 1;
     min-width: 0;
-    min-height: 1.6em;
-    max-height: 14rem;
-    overflow-y: hidden;
-    padding: 0;
+    max-height: min(14rem, 35cqh); /* then it scrolls */
+    overflow-y: auto;
     border: 0;
     outline: 0;
     background: transparent;
+    font-family: inherit;
     color: var(--fg);
-    font-family: var(--mono);
-    font-size: 0.8rem;
-    line-height: 1.6;
     resize: none;
     caret-color: var(--accent);
+    scrollbar-width: thin;
 }
 
-.repl-input::placeholder {
-    color: var(--dim);
-    opacity: 0.65;
-}
-
-.repl-input:disabled {
-    opacity: 0.5;
-    cursor: wait;
-}
-
-.repl-run {
+.repl .repl-run {
     flex: none;
-    margin-top: 0.05rem;
-    padding: 0.28rem 0.6rem;
-    border: 1px solid var(--border-light);
-    border-radius: 4px;
-    background: transparent;
-    font-family: var(--mono);
-    font-size: 0.6rem;
-    font-weight: 500;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--muted);
-    cursor: pointer;
-    transition:
-        color 0.2s ease,
-        border-color 0.2s ease,
-        background-color 0.2s ease;
+    min-width: 4rem;
+    min-height: 1.75rem;
+    padding: 0 0.7rem;
 }
 
-@media (hover: hover) {
-    .repl-run:hover:not(:disabled) {
-        border-color: var(--accent);
-        background: rgba(212, 175, 55, 0.08);
-        color: var(--accent);
-    }
+.repl-keys {
+    display: none;
 }
 
-.repl-run:disabled {
-    opacity: 0.35;
-    cursor: default;
-}
-
-.repl-toolbar-btn:focus-visible,
-.repl-run:focus-visible,
-.repl-retry:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: 2px;
-}
+/* ---- Below the console ---- */
 
 .repl-foot {
     display: flex;
-    align-items: baseline;
-    justify-content: space-between;
     flex-wrap: wrap;
-    gap: 0.4rem 1.25rem;
-    margin-top: 0.9rem;
-}
-
-.repl-meta {
-    font-size: 0.68rem;
+    justify-content: space-between;
+    gap: 0.2rem 1.5rem;
+    padding-top: 0.75rem;
+    font-size: 0.7rem;
     line-height: 1.7;
     color: var(--muted);
 }
 
-.repl-meta a {
-    color: var(--muted);
+.repl-foot a {
     text-decoration: underline;
-    text-decoration-color: rgba(255, 255, 255, 0.2);
+    text-decoration-color: var(--control);
     text-underline-offset: 2px;
-    transition: color 0.2s ease;
 }
 
-@media (hover: hover) {
-    .repl-meta a:hover {
-        color: var(--accent);
-    }
-}
-
-.repl-sep {
-    margin: 0 0.35rem;
+.repl-hint span + span::before {
+    content: "·";
+    margin: 0 0.5rem;
     color: var(--dim);
-    opacity: 0.6;
 }
 
-.repl-hint {
-    font-size: 0.68rem;
-    line-height: 1.9;
-    color: var(--muted);
-    text-align: right;
-}
-
-.repl-hint kbd {
-    display: inline-block;
-    padding: 0.06rem 0.3rem;
+.repl kbd {
+    padding: 0.05rem 0.3rem;
     border: 1px solid var(--border-light);
     border-radius: 3px;
     background: rgba(255, 255, 255, 0.03);
-    font-family: var(--mono);
-    font-size: 0.6rem;
-    font-weight: 400;
-    line-height: 1.4;
-    color: var(--muted);
-    vertical-align: 0.05em;
+    font: inherit;
 }
 
-@media (max-width: 520px) {
-    .repl-output {
-        height: 48vh;
-        padding: 0.85rem;
-    }
-
-    .repl-screen {
-        padding: 0.85rem 0.5rem 0 0.85rem;
-    }
-
-    .repl-input-row {
-        padding: 0.65rem 0.85rem 0.7rem;
-    }
-
-    .repl-toolbar-actions {
-        gap: 1.5rem;
-    }
-
+@container page (max-height: 34rem) {
     .repl-foot {
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 0.35rem;
-    }
-
-    .repl-hint {
-        text-align: left;
-    }
-}
-
-@media (max-width: 359px) {
-    .repl-toolbar-actions {
-        gap: 0.8rem;
-    }
-
-    .repl-toolbar-btn {
-        letter-spacing: 0.06em;
-    }
-}
-
-@media (pointer: coarse) {
-    .repl-prompt,
-    .repl-input {
-        font-size: 16px;
-        line-height: 1.4;
-    }
-
-    .repl-resize-handle {
-        min-height: 44px;
-    }
-
-    .repl-width-resize-handle {
-        right: 6px;
-        width: 44px;
-        clip-path: none;
-    }
-
-    .repl-keys {
-        display: flex;
-    }
-
-    /* A full-screen program shows what is typed, so the input doesn't. */
-    .repl-has-screen .repl-input {
-        color: transparent;
-        caret-color: transparent;
-    }
-
-    /* Leave it more room above the on-screen keyboard. */
-    .repl-has-screen:focus-within .repl-resize-handle {
         display: none;
     }
 }
 
-@supports (height: 100dvh) {
-    .repl-output {
-        height: clamp(16rem, 50dvh, 30rem);
-        min-height: clamp(8rem, 25dvh, 12rem);
-        max-height: 75dvh;
+/* ---- Width ---- */
+
+.repl-width {
+    display: none;
+    position: absolute;
+    top: calc(50% - 2rem);
+    left: calc(100% + 1px); /* clear of the output's scrollbar */
+    width: 1.4rem;
+    height: 4rem;
+    align-items: center;
+    justify-content: center;
+    cursor: ew-resize;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.repl-width::before {
+    content: "";
+    width: 2px;
+    height: 2.4rem;
+    border-radius: 2px;
+    background: var(--dim);
+}
+
+@media (hover: hover) {
+    .repl-width:hover::before {
+        background: var(--accent);
+    }
+}
+
+/* Only where the console has room to grow: elsewhere it fills the window. */
+@media (min-width: 76rem) {
+    .page-repl .container {
+        max-width: clamp(30rem, var(--console-width, 72rem), 100%);
     }
 
-    @media (max-width: 520px) {
-        .repl-output {
-            height: 48dvh;
+    .repl-width {
+        display: flex;
+    }
+}
+
+/* ---- Panel ---- */
+
+.repl-panel {
+    width: min(26rem, calc(100% - 2rem));
+    max-height: min(44rem, calc(100% - 2rem));
+    margin: auto;
+    border: 1px solid var(--border-light);
+    border-radius: 8px;
+    background: #13151b;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    color: var(--fg);
+}
+
+.repl-panel::backdrop {
+    background: rgba(0, 0, 0, 0.5);
+}
+
+.repl-panel-body {
+    position: relative;
+    outline: 0;
+    padding: 0.4rem 0.5rem 1rem;
+}
+
+.repl-panel h2 {
+    padding: 0.8rem 0.6rem 0.4rem;
+    font-size: 0.7rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--dim);
+}
+
+.repl-panel #repl-close {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.3rem;
+}
+
+.repl .repl-panel-action,
+.repl-setting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 2.4rem;
+    padding: 0.35rem 0.6rem;
+    border-radius: 4px;
+}
+
+.repl .repl-panel-action {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    text-align: left;
+}
+
+.repl .repl-danger {
+    color: var(--error);
+}
+
+.repl-panel-action small {
+    color: var(--dim);
+}
+
+@media (hover: hover) {
+    .repl .repl-panel-action:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.05);
+    }
+}
+
+.repl-setting input {
+    width: 1.1rem;
+    height: 1.1rem;
+    accent-color: var(--accent);
+}
+
+.repl-stepper {
+    display: flex;
+    align-items: center;
+}
+
+.repl-stepper output {
+    min-width: 3rem;
+    text-align: center;
+}
+
+.repl-help {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.5rem 0.9rem;
+    align-items: baseline;
+    padding: 0.2rem 0.6rem;
+    color: var(--muted);
+}
+
+/* ---- Touch ---- */
+
+/* The console goes from edge to edge. The page doesn't ask for the area under
+   a notch (viewport-fit), so the browser keeps clear of it. */
+@media (pointer: coarse) {
+    .page-repl {
+        min-height: 0;
+        padding: 0;
+    }
+
+    .repl-head {
+        padding: 0 0.9rem;
+        align-items: center;
+    }
+
+    .page-repl .back {
+        padding-block: 0.7rem;
+    }
+
+    .repl-console {
+        border-width: 1px 0;
+        border-radius: 0;
+    }
+
+    .repl-toolbar {
+        padding-left: 0.9rem;
+    }
+
+    .repl-output {
+        padding: 0.85rem 0.9rem;
+    }
+
+    .repl-screen {
+        padding: 0.85rem 0.4rem 0 0.9rem;
+    }
+
+    .repl .repl-button,
+    .repl .repl-action,
+    .repl .repl-jump,
+    .repl .repl-run,
+    .repl .repl-panel-action,
+    .repl-setting {
+        min-width: 44px;
+        min-height: 44px;
+    }
+
+    /* Small to look at, with room for a finger around it. */
+    .repl .repl-tool {
+        margin-block: -14px;
+        padding: 14px 0.5rem;
+    }
+
+    .repl-keys {
+        display: flex;
+        overflow-x: auto;
+        touch-action: pan-x;
+        scrollbar-width: none;
+    }
+
+    .repl .repl-key {
+        flex: 1 0 auto;
+        min-width: 44px;
+        min-height: 44px;
+        padding: 0 0.5rem;
+        touch-action: pan-x;
+        -webkit-user-select: none;
+        user-select: none;
+        white-space: nowrap;
+    }
+
+    .repl-form {
+        padding: 0.3rem 0.4rem 0.3rem 0.9rem;
+    }
+
+    .repl-prompt,
+    .repl-input {
+        /* Smaller, and iOS zooms in on it. */
+        font-size: max(16px, var(--text-size, 1rem));
+        line-height: 1.4;
+        margin-block: 0.65rem;
+    }
+
+    .repl-prompt {
+        margin-right: -0.1rem;
+    }
+
+    /* A full-screen program shows what is typed, so the input doesn't. */
+    .repl[data-screen] .repl-input {
+        color: transparent;
+        caret-color: transparent;
+    }
+
+    .repl-foot {
+        padding: 0.5rem 0.9rem;
+    }
+
+    .repl-panel {
+        width: 100%;
+        max-width: 40rem;
+        max-height: 85%;
+        margin: auto auto 0;
+        border-width: 1px 0 0;
+        border-radius: 12px 12px 0 0;
+    }
+
+    .repl-help {
+        gap: 0.7rem 0.9rem;
+    }
+
+    /* With the on-screen keyboard open on a small or a turned phone, only the
+       output and the input are left, and the keys if there is room. */
+    @container page (max-height: 20rem) {
+        .repl-head,
+        .repl-toolbar {
+            display: none;
+        }
+    }
+
+    @container page (max-height: 20rem) and (min-width: 36rem) {
+        .repl-entry {
+            display: flex;
+        }
+
+        .repl-keys {
+            flex: 0 1 22rem;
+            align-self: flex-end;
+            padding-block: 0.3rem;
         }
     }
 }
 
+@media (max-width: 520px) {
+    /* A long prompt would leave the input a few characters. */
+    .repl-form[data-long-prompt] {
+        flex-wrap: wrap;
+        row-gap: 0;
+    }
+
+    .repl-form[data-long-prompt] .repl-prompt {
+        flex-basis: 100%;
+        margin-bottom: 0;
+        overflow-wrap: anywhere;
+        font-size: 0.75rem;
+    }
+
+    .repl-form[data-long-prompt] .repl-input {
+        margin-top: 0.1rem;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
-    .repl[data-state="initialising"] .repl-dot,
-    .repl-init-step[data-state="active"] .repl-init-mark {
+    .page-repl .container,
+    .repl[data-busy] .repl-dot,
+    .repl-step[data-state="active"] .repl-step-mark {
         animation: none;
+    }
+}
+
+/* Colours that are gone: the focus of the input shows by its border's. */
+@media (forced-colors: active) {
+    .repl-dot,
+    .repl-width::before {
+        border: 3px solid CanvasText;
+    }
+
+    .repl-input:focus {
+        outline: 2px solid Highlight;
     }
 }

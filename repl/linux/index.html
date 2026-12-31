@@ -5,109 +5,29 @@
         <title>Linux REPL</title>
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <link rel="icon" type="image/svg+xml" href="../../favicon.svg" />
-        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" />
         <link rel="stylesheet" href="../../styles.css" />
         <link rel="stylesheet" href="../repl.css" />
     </head>
     <body class="page-config page-repl">
-        <div class="container container-wide">
-            <a href=".." class="back">&larr; back</a>
-            <h1>linux repl</h1>
+        <div class="container">
+            <header class="repl-head">
+                <a href=".." class="back">&larr; back</a>
+                <h1>linux repl</h1>
+            </header>
 
-            <section
-                id="repl"
-                class="repl"
-                data-state="initialising"
-                aria-label="Linux REPL"
-            >
-                <div class="repl-toolbar">
-                    <span class="repl-toolbar-label">
-                        <span class="repl-dot" aria-hidden="true"></span>
-                        linux
-                    </span>
-                    <div class="repl-toolbar-actions">
-                        <button
-                            id="repl-wrap"
-                            class="repl-toolbar-btn"
-                            type="button"
-                            aria-pressed="false"
-                            aria-label="Toggle text wrapping"
-                            title="Toggle text wrapping"
-                        >
-                            toggle text wrap
-                        </button>
-                        <button
-                            id="repl-reset"
-                            class="repl-toolbar-btn"
-                            type="button"
-                            title="Delete all files and start over"
-                            disabled
-                        >
-                            reset
-                        </button>
-                        <button
-                            id="repl-clear"
-                            class="repl-toolbar-btn"
-                            type="button"
-                            disabled
-                        >
-                            clear
-                        </button>
-                    </div>
-                </div>
-
-                <div
-                    id="repl-output"
-                    class="repl-output"
-                    role="log"
-                    aria-live="polite"
-                    aria-atomic="false"
-                ></div>
-
-                <!-- Shown over the output while a full-screen program runs. -->
-                <div id="repl-screen" class="repl-screen">
-                    <div id="repl-terminal"></div>
-                </div>
-
-                <div class="repl-keys" role="group" aria-label="Keys">
-                    <button class="repl-toolbar-btn" type="button" id="repl-escape">esc</button>
-                    <button class="repl-toolbar-btn" type="button" data-key="Tab">tab</button>
-                    <button class="repl-toolbar-btn" type="button" id="repl-interrupt">ctrl+c</button>
-                    <button class="repl-toolbar-btn" type="button" data-key="ArrowLeft" aria-label="left">←</button>
-                    <button class="repl-toolbar-btn" type="button" data-key="ArrowDown" aria-label="down">↓</button>
-                    <button class="repl-toolbar-btn" type="button" data-key="ArrowUp" aria-label="up">↑</button>
-                    <button class="repl-toolbar-btn" type="button" data-key="ArrowRight" aria-label="right">→</button>
-                </div>
-
-                <form id="repl-form" class="repl-input-row">
-                    <span id="repl-prompt" class="repl-prompt" aria-hidden="true">~ $</span>
-                    <textarea
-                        id="repl-input"
-                        class="repl-input"
-                        rows="1"
-                        spellcheck="false"
-                        autocapitalize="off"
-                        autocomplete="off"
-                        autocorrect="off"
-                        aria-label="Shell command"
-                        placeholder="Initialising Linux…"
-                        disabled
-                    ></textarea>
-                    <button id="repl-run" class="repl-run" type="submit" disabled>run</button>
-                </form>
-            </section>
-
-            <div class="repl-foot">
-                <p id="repl-meta" class="repl-meta"></p>
-                <p id="repl-hint" class="repl-hint"></p>
-            </div>
+            <section id="repl" class="repl" aria-label="Linux REPL"></section>
 
             <noscript>
-                <p class="repl-subtitle">This page needs JavaScript and WebAssembly.</p>
+                <p>This page needs JavaScript and WebAssembly.</p>
             </noscript>
         </div>
 
+        <script src="../settings.js"></script>
+        <script src="../output.js"></script>
+        <script src="../editor.js"></script>
+        <script src="../runtime.js"></script>
         <script src="../console.js"></script>
+        <script src="terminal.js"></script>
         <script src="repl.js"></script>
     </body>
 </html>
