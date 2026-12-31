@@ -1,33 +1,49 @@
-document.querySelectorAll(".snippet-section").forEach((section, index) => {
-  const body = section.querySelector(".snippet-body");
-  const toggle = section.querySelector(".toggle-btn");
-  body.id = `snippet-${index}`;
-  toggle.setAttribute("aria-controls", body.id);
-  toggle.setAttribute("aria-expanded", body.classList.contains("open"));
-  section.querySelector(".copy-btn").setAttribute("aria-live", "polite");
-});
+/*
+ * The config pages' snippets: a button that opens and closes each one, and a
+ * button that copies its text.
+ */
+(function () {
+    "use strict";
 
-function toggleSnippet(btn) {
-  const body = btn.closest(".snippet-section").querySelector(".snippet-body");
-  const isOpen = body.classList.toggle("open");
-  btn.textContent = isOpen ? "▼" : "▶";
-  btn.setAttribute("aria-expanded", isOpen);
-}
+    const RESULT_MS = 1500; // how long the copy button says what happened
 
-async function copySnippet(btn) {
-  const text = btn.closest(".snippet-section").querySelector("pre").textContent;
-  btn.disabled = true;
-  try {
-    await navigator.clipboard.writeText(text);
-    btn.textContent = "Copied!";
-    btn.classList.add("copied");
-  } catch {
-    btn.textContent = "Copy failed";
-  } finally {
-    setTimeout(() => {
-      btn.textContent = "Copy";
-      btn.classList.remove("copied");
-      btn.disabled = false;
-    }, 1500);
-  }
-}
+    function setUpToggle(toggle, body) {
+        const show = () => {
+            const open = body.classList.contains("open");
+            toggle.textContent = open ? "▼" : "▶";
+            toggle.setAttribute("aria-expanded", open);
+        };
+        toggle.setAttribute("aria-controls", body.id);
+        toggle.addEventListener("click", () => {
+            body.classList.toggle("open");
+            show();
+        });
+        show();
+    }
+
+    function setUpCopy(button, body) {
+        button.setAttribute("aria-live", "polite");
+        button.addEventListener("click", async () => {
+            button.disabled = true;
+            try {
+                await navigator.clipboard.writeText(body.textContent);
+                button.textContent = "Copied!";
+                button.classList.add("copied");
+            } catch {
+                button.textContent = "Copy failed";
+            }
+            setTimeout(() => {
+                button.textContent = "Copy";
+                button.classList.remove("copied");
+                button.disabled = false;
+            }, RESULT_MS);
+        });
+    }
+
+    document.querySelectorAll(".snippet-section").forEach((section, index) => {
+        const body = section.querySelector(".snippet-body");
+        body.id = `snippet-${index}`;
+        setUpToggle(section.querySelector(".toggle-btn"), body);
+        setUpCopy(section.querySelector(".copy-btn"), body);
+    });
+})();
