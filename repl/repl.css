@@ -219,6 +219,51 @@
     background-clip: padding-box;
 }
 
+/* A terminal for full-screen programs, in the place of the output. It is
+   always laid out, since it also tells how many characters fit. */
+.repl-screen {
+    position: absolute;
+    left: 1px;
+    right: 1px;
+    visibility: hidden;
+    padding: 1rem 0.5rem 0 1.1rem;
+}
+
+#repl-terminal {
+    height: 100%;
+    overflow: hidden;
+}
+
+/* Show the console's own background, not xterm.js's black. */
+.repl-screen .xterm .xterm-viewport {
+    background-color: transparent;
+    scrollbar-width: thin;
+}
+
+.repl-has-screen .repl-screen {
+    visibility: visible;
+}
+
+.repl-has-screen .repl-output {
+    visibility: hidden;
+}
+
+/* Keys that touch keyboards don't have. */
+.repl-keys {
+    display: none;
+    justify-content: space-between;
+    padding: 0 0.3rem;
+    border-top: 1px solid var(--border);
+}
+
+.repl-keys .repl-toolbar-btn {
+    min-width: 40px;
+    min-height: 44px;
+    padding: 0 0.4rem;
+    font-size: 0.7rem;
+    letter-spacing: 0.08em;
+}
+
 .repl-line {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -228,6 +273,11 @@
 .repl-output-nowrap .repl-init-label {
     white-space: pre;
     overflow-wrap: normal;
+}
+
+/* A line of a terminal, which may be empty. */
+.repl-row {
+    min-height: 1.6em;
 }
 
 .repl-echo {
@@ -510,6 +560,10 @@
         padding: 0.85rem;
     }
 
+    .repl-screen {
+        padding: 0.85rem 0.5rem 0 0.85rem;
+    }
+
     .repl-input-row {
         padding: 0.65rem 0.85rem 0.7rem;
     }
@@ -529,6 +583,16 @@
     }
 }
 
+@media (max-width: 359px) {
+    .repl-toolbar-actions {
+        gap: 0.8rem;
+    }
+
+    .repl-toolbar-btn {
+        letter-spacing: 0.06em;
+    }
+}
+
 @media (pointer: coarse) {
     .repl-prompt,
     .repl-input {
@@ -544,6 +608,21 @@
         right: 6px;
         width: 44px;
         clip-path: none;
+    }
+
+    .repl-keys {
+        display: flex;
+    }
+
+    /* A full-screen program shows what is typed, so the input doesn't. */
+    .repl-has-screen .repl-input {
+        color: transparent;
+        caret-color: transparent;
+    }
+
+    /* Leave it more room above the on-screen keyboard. */
+    .repl-has-screen:focus-within .repl-resize-handle {
+        display: none;
     }
 }
 

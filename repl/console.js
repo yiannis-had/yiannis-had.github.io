@@ -18,16 +18,22 @@
  *   meta                        footer markup
  *
  *   init(api)                   async; resolves when the runtime is ready
- *   isIncomplete(source)        optional; true when the input needs another
- *                               line, asked before anything is shown
+ *   isIncomplete(source)        optional, may be async; true when the input
+ *                               needs another line, asked before anything is
+ *                               shown
  *   submit(source, api)         async; returns { incomplete?: boolean }
  *                               (api may be unused by some engines)
+ *   input(text)                 optional; takes what is entered while a
+ *                               command runs. Without it, that has to wait
+ *   history()                   optional; commands from earlier visits
  *   welcome()                   array of strings or { code } parts
  *
  * The `api` passed to engines is:
  *
  *   write(text, kind)           append runtime output
  *   note(text)                  append a dim informational line
+ *   addOutput()                 append an output element for the engine to fill
+ *   clear()                     empty the output, as the clear button does
  *   addStep(text)               add a step to the init log and return its handle
  *   addSteps(texts)             add several steps
  *   activate(step)              mark a step as running
@@ -783,6 +789,13 @@
             note(text) {
                 appendNote(text);
             },
+            addOutput() {
+                outputRun().lastEl = null; // so later text goes below it
+                return createLine(STREAM_CLASSES.stdout);
+            },
+            clear() {
+                clearOutput();
+            },
             addStep(text) {
                 return addInitSteps([text])[0] ?? null;
             },
@@ -841,20 +854,37 @@
             },
         };
 
-        function clearConsole() {
-            if (!ready || busy) {
-                return;
-            }
+        function clearOutput() {
             outputEl.replaceChildren();
             initLogEl = null;
             activeInitStep = null;
             welcomeEl = null;
             idleRun = null;
             appendNote(engine.clearNote);
+        }
+
+        function clearConsole() {
+            if (!ready || busy) {
+                return;
+            }
+            clearOutput();
             inputEl.focus();
         }
 
+        function sendInput() {
+            const text = inputEl.value;
+            if (text.trim()) {
+                pushHistory(text);
+            }
+            setInputValue("");
+            engine.input(text);
+        }
+
         async function submit() {
+            if (busy && currentRun && engine.input) {
+                sendInput();
+                return;
+            }
             if (!ready || busy) {
                 return;
             }
@@ -869,21 +899,28 @@
 
             // Input that only needs another line gets one, with nothing
             // echoed to the output, not even for a moment.
+            busy = true;
             let incomplete = false;
             try {
-                incomplete = engine.isIncomplete?.(source) === true;
+                incomplete = (await engine.isIncomplete?.(source)) === true;
             } catch (error) {
                 console.error(error); // and let submit() decide below
             }
             if (incomplete) {
+                busy = false;
                 insertNewline();
                 setContinuation(true);
                 return;
             }
 
-            busy = true;
-            runButton.disabled = true;
+            runButton.disabled = !engine.input;
             clearButton.disabled = true;
+            if (engine.input) {
+                // The input is for the command now.
+                dismissIntro();
+                pushHistory(source);
+                setInputValue("");
+            }
 
             const echo = appendEcho(source);
             const run = newRun();
@@ -916,6 +953,8 @@
                 echo.remove();
                 insertNewline();
                 setContinuation(true);
+            } else if (engine.input) {
+                setContinuation(false);
             } else {
                 dismissIntro();
                 pushHistory(source);
@@ -966,11 +1005,14 @@
 
                 try {
                     await engine.init(api);
+                    history.push(...(engine.history?.() ?? []));
+                    historyIndex = history.length;
 
                     ready = true;
                     replEl.dataset.state = "ready";
                     welcomeEl = appendWelcome();
 
+                    setContinuation(false);
                     inputEl.disabled = false;
                     inputEl.placeholder = "";
                     runButton.disabled = false;
