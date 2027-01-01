@@ -1,5 +1,5 @@
 /*
- * A little pixel person who drops onto the home page a few seconds after it
+ * A little pixel person who drops onto the home page two seconds after it
  * loads and walks back and forth along the bottom of the window.
  *
  * Hold Space and let go, or pull down on a touch screen and let go, to make
@@ -24,7 +24,7 @@
         return;
     }
 
-    const SPAWN_DELAY_MS = 3000;
+    const SPAWN_DELAY_MS = 2000;
     const HINT_MS = 6000; // how long the hint stays up after the first landing
     const SCALE = 2; // CSS pixels per sprite pixel
     const GRAVITY = 1500; // px/s²
