@@ -73,8 +73,8 @@
 
         expectMore();
         try {
-            // The default cache mode, so that a second visit, or the runtime
-            // itself, gets the file from the browser's cache.
+            // The default cache mode, so that a second visit gets the file
+            // from the browser's cache.
             const response = await fetch(url, { signal: controller.signal });
             if (!response.ok) {
                 throw new Error(`${url} answered HTTP ${response.status}`);

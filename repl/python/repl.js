@@ -145,11 +145,13 @@
     /* Start                                                                 */
     /* --------------------------------------------------------------------- */
 
-    // Pyodide loads these files itself, and then finds them in the browser's
-    // cache. But it shows no progress and never says when a download fails.
+    // Pyodide fetches these files itself: it shows no progress, and it never
+    // says when a download fails. So they are downloaded here first, with
+    // Repl.download(), and kept as Blobs to answer Pyodide's fetches with:
+    // each file crosses the network once, whatever the browser's cache does.
     async function downloadLargeFiles(baseUrl, step) {
         const received = LARGE_FILES.map(() => 0);
-        await Promise.all(
+        const blobs = await Promise.all(
             LARGE_FILES.map((file, index) =>
                 Repl.download(baseUrl + file, {
                     onProgress(bytes) {
@@ -160,6 +162,36 @@
                 }),
             ),
         );
+        const url = (file) => new URL(baseUrl + file, global.location.href).href;
+        return new Map(LARGE_FILES.map((file, index) => [url(file), blobs[index]]));
+    }
+
+    // Runs start(), with fetch answering for the files just downloaded, so
+    // Pyodide doesn't fetch them again. The type is what lets
+    // WebAssembly.instantiateStreaming take a Response made from a Blob.
+    function withDownloadedFiles(files, start) {
+        const realFetch = global.fetch;
+        global.fetch = (input, init) => {
+            const url = new URL(
+                input instanceof Request ? input.url : String(input),
+                global.location.href,
+            ).href;
+            const blob = files.get(url);
+            if (!blob) {
+                return realFetch.call(global, input, init);
+            }
+            const type = url.endsWith(".wasm")
+                ? "application/wasm"
+                : "application/zip";
+            return Promise.resolve(
+                new Response(blob, { headers: { "Content-Type": type } }),
+            );
+        };
+        return Promise.resolve()
+            .then(start)
+            .finally(() => {
+                global.fetch = realFetch;
+            });
     }
 
     // Resolves to whether files are kept.
@@ -187,14 +219,16 @@
 
         download.start();
         await Repl.loadScript(`${baseUrl}pyodide.js`);
-        await downloadLargeFiles(baseUrl, download);
+        const downloaded = await downloadLargeFiles(baseUrl, download);
         download.done(`Downloaded Pyodide ${version}`);
 
         start.start();
-        runtime = await global.loadPyodide({
-            indexURL: baseUrl,
-            env: { MPLBACKEND: "module://_repl_plots" },
-        });
+        runtime = await withDownloadedFiles(downloaded, () =>
+            global.loadPyodide({
+                indexURL: baseUrl,
+                env: { MPLBACKEND: "module://_repl_plots" },
+            }),
+        );
         const { FS } = runtime;
         const sitePackages = runtime.pyimport("sysconfig").get_path("purelib");
         for (const [name, source] of Object.entries(Repl.pythonModules)) {
@@ -320,7 +354,7 @@
         downloadSize: "about 6 MB",
         clearNote: "Cleared. Your variables are still there.",
         restartNote: "Variables and packages are lost, kept files are not.",
-        meta: 'built with <a href="https://pyodide.org/" target="_blank" rel="noopener noreferrer">Pyodide</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
+        meta: 'built with <a href="https://github.com/pyodide/pyodide" target="_blank" rel="noopener noreferrer">Pyodide</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
         keys: [
             { label: "ctrl+d", key: "d", ctrl: true },
             "=", "_", "{", "}",

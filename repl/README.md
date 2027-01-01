@@ -19,7 +19,7 @@ pages are plain scripts, and the runtimes come from a CDN.
 | `postgres/repl.js` | Postgres engine, on PGlite |
 | `postgres/sql.js` | Splitting SQL into statements, laying out results |
 | `postgres/worker.js` | The database server, in a worker |
-| `linux/repl.js` | Linux engine, on unkernel |
+| `linux/repl.js` | Linux engine, on unkernel (its service worker too, for the image's progress) |
 | `linux/terminal.js` | Shows what the shell prints, on xterm.js |
 
 All scripts are classic scripts that share one global, `Repl`. Modules would

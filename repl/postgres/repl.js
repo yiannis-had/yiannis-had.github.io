@@ -690,7 +690,7 @@
                 ? "Saved databases stay. Open transactions and temporary tables go."
                 : "This tab's tables are only in memory, and go.";
         },
-        meta: 'built with <a href="https://pglite.dev/" target="_blank" rel="noopener noreferrer">PGlite</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
+        meta: 'built with <a href="https://github.com/electric-sql/pglite" target="_blank" rel="noopener noreferrer">PGlite</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
         keys: ["\\", "=", "*", "_"],
         exit: "\\q",
         examples: [

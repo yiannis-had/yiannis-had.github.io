@@ -8,6 +8,10 @@
  * when a command starts and when the shell is back at its prompt.
  *
  * The files are kept in the browser, for one tab at a time.
+ *
+ * The page registers this file as its service worker too (watchImage):
+ * there, without a document, it only counts the image's bytes, which the
+ * kernel's worker fetches, and passes them on untouched.
  */
 (function (global) {
     "use strict";
@@ -34,6 +38,10 @@
     // For a page opened from disk, or served without the image.
     const SITE_IMAGE_URL = `https://www.yiannis.cy/repl/linux/${IMAGE_NAME}`;
     const IMAGE_PART_BYTES = 256 * 1024;
+    // The image's distro header, at its start: its magic and its length.
+    const IMAGE_HEADER_BYTES = 128;
+    // How long the page waits for its service worker to take it.
+    const CONTROLLER_WAIT_MS = 4000;
 
     // A page can't open the machine's internet connections, only fetch
     // packages for it. That takes a mirror that allows any site (CORS), also
@@ -791,14 +799,215 @@ END
         }
     }
 
+    // The bytes of the image's boot prefetch, from its distro header (at the
+    // start of the image), which boot reads first: 0 if there is none. The
+    // service worker in this file reads it too.
+    function imagePrefetch(bytes) {
+        const magic = "KWDISTRO";
+        if (bytes.length < IMAGE_HEADER_BYTES) {
+            return 0;
+        }
+        for (let i = 0; i < magic.length; i += 1) {
+            if (bytes[i] !== magic.charCodeAt(i)) {
+                return 0;
+            }
+        }
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        if (view.getUint32(8, true) !== 1 || view.getUint32(12, true) < 128) {
+            return 0;
+        }
+        const size = Number(view.getBigUint64(16, true));
+        return Math.min(Number(view.getBigUint64(24, true)), size);
+    }
+
+    /*
+     * The service worker's side (the page registers this file as its worker:
+     * see watchImage). A page can't see the kernel worker's requests, so the
+     * image's responses come through here: each passes on as it is, and the
+     * bytes of the boot prefetch are counted and sent to the pages as they
+     * arrive. The page's token in the image URL's fragment says which page.
+     */
+    function serveImageProgress() {
+        // Token -> { loaded, prefetch, reported }: of the pages' tokens in use.
+        const images = new Map();
+
+        // Where in the image a response starts: from its Content-Range, or 0
+        // for the whole of it. Null if it says neither.
+        function startOf(response) {
+            const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(
+                response.headers.get("content-range") ?? "",
+            );
+            if (range) {
+                return Number(range[1]);
+            }
+            return response.status === 200 ? 0 : null;
+        }
+
+        // The response's headers, without a content-encoding the streamed
+        // body no longer has.
+        function headersOf(response) {
+            const headers = new Headers(response.headers);
+            if (headers.has("content-encoding")) {
+                headers.delete("content-encoding");
+                headers.delete("content-length");
+            }
+            return headers;
+        }
+
+        // Tells the pages the share so far: at most ten times a second, and
+        // at once when it is whole.
+        function report(token, progress) {
+            const whole = progress.loaded >= progress.prefetch;
+            const now = Date.now();
+            if (!whole && now - progress.reported < 100) {
+                return;
+            }
+            progress.reported = now;
+            self.clients
+                .matchAll({ includeUncontrolled: true, type: "window" })
+                .then(
+                    (clients) => {
+                        for (const client of clients) {
+                            client.postMessage({
+                                replImage: token,
+                                loaded: progress.loaded,
+                                total: progress.prefetch,
+                            });
+                        }
+                    },
+                    () => {},
+                );
+        }
+
+        // Passes a request on, counting and reporting the bytes of the boot
+        // prefetch as they arrive. done() says that the response is over (or
+        // was not wrapped).
+        async function pass(request, token, done) {
+            let response;
+            try {
+                response = await fetch(request);
+            } catch (error) {
+                done();
+                throw error;
+            }
+            const start = response.ok && response.body ? startOf(response) : null;
+            if (images.size >= 32) {
+                images.delete(images.keys().next().value);
+            }
+            const progress = images.get(token) ?? {
+                loaded: 0,
+                prefetch: 0,
+                reported: 0,
+            };
+            images.set(token, progress);
+            if (
+                start === null ||
+                (progress.prefetch > 0 && start >= progress.prefetch)
+            ) {
+                done();
+                return response;
+            }
+
+            const reader = response.body.getReader();
+            const header = new Uint8Array(IMAGE_HEADER_BYTES);
+            let seen = 0;
+            let at = start;
+            const body = new ReadableStream({
+                async pull(controller) {
+                    let chunk;
+                    try {
+                        chunk = await reader.read();
+                    } catch (error) {
+                        controller.error(error);
+                        done();
+                        return;
+                    }
+                    if (chunk.done) {
+                        controller.close();
+                        done();
+                        return;
+                    }
+                    const value = chunk.value;
+                    if (start === 0 && seen < IMAGE_HEADER_BYTES) {
+                        const take = Math.min(
+                            IMAGE_HEADER_BYTES - seen,
+                            value.length,
+                        );
+                        header.set(value.subarray(0, take), seen);
+                        seen += take;
+                        if (
+                            seen === IMAGE_HEADER_BYTES &&
+                            progress.prefetch === 0
+                        ) {
+                            progress.prefetch = imagePrefetch(header);
+                            // Chunks before this one, if the header was split, count too.
+                            progress.loaded = Math.min(progress.prefetch, at);
+                        }
+                    }
+                    if (progress.prefetch > 0 && at < progress.prefetch) {
+                        const end = Math.min(at + value.length, progress.prefetch);
+                        progress.loaded = Math.min(
+                            progress.prefetch,
+                            progress.loaded + end - at,
+                        );
+                        report(token, progress);
+                    }
+                    at += value.length;
+                    controller.enqueue(value);
+                },
+                cancel(reason) {
+                    done();
+                    return reader.cancel(reason);
+                },
+            });
+            return new Response(body, {
+                status: response.status,
+                statusText: response.statusText,
+                headers: headersOf(response),
+            });
+        }
+
+        self.addEventListener("install", () => {
+            self.skipWaiting();
+        });
+
+        // The page waits until its worker takes it, so that the kernel's
+        // worker, which the page starts, fetches the image through here too.
+        self.addEventListener("activate", (event) => {
+            event.waitUntil(self.clients.claim());
+        });
+
+        self.addEventListener("fetch", (event) => {
+            const url = new URL(event.request.url);
+            const token = url.hash.startsWith("#repl=")
+                ? url.hash.slice("#repl=".length)
+                : "";
+            if (!token || event.request.method !== "GET") {
+                return;
+            }
+            let done;
+            const finished = new Promise((resolve) => {
+                done = resolve;
+            });
+            event.waitUntil(finished);
+            event.respondWith(pass(event.request, token, done));
+        });
+    }
+
     /*
      * The site's image, as a disk for a page that isn't on the site. unkernel
      * can't read it by itself then: it needs the Content-Range header, which
      * GitHub Pages doesn't let other origins see. The size is known, though,
      * so an answer of the right length will do. Parts stay in memory.
+     *
+     * onProgress(share) gets how much of the boot prefetch has arrived: the
+     * parts it spans are fetched at once, as unkernel fetches them.
      */
-    function siteDisk() {
+    function siteDisk(onProgress) {
         const parts = new Map();
+        let prefetch = 0;
+        let arrived = 0;
+        let prefetching = false;
 
         async function fetchPart(index) {
             const start = index * IMAGE_PART_BYTES;
@@ -809,6 +1018,13 @@ END
             const bytes = new Uint8Array(await response.arrayBuffer());
             if (response.status !== 206 || bytes.length !== end - start) {
                 throw new Error(`Part ${index} of the image can't be read`);
+            }
+            if (index === 0) {
+                prefetch = imagePrefetch(bytes);
+            }
+            arrived += bytes.length;
+            if (prefetch > 0) {
+                onProgress?.(Math.min(arrived, prefetch) / prefetch);
             }
             return bytes;
         }
@@ -822,10 +1038,28 @@ END
             return parts.get(index);
         }
 
+        // Boot reads the prefetch first: fetching all of it at once saves turns.
+        function prefetchBoot() {
+            if (prefetching) {
+                return;
+            }
+            prefetching = true;
+            getPart(0).then(
+                () => {
+                    const end = Math.ceil(prefetch / IMAGE_PART_BYTES);
+                    for (let index = 1; index < end; index += 1) {
+                        getPart(index).catch(() => {});
+                    }
+                },
+                () => {},
+            );
+        }
+
         return {
             size: IMAGE_BYTES,
             readOnly: true,
             async read(offset, views) {
+                prefetchBoot();
                 for (const view of views) {
                     let filled = 0;
                     while (filled < view.length) {
@@ -844,17 +1078,75 @@ END
         };
     }
 
+    // Tells onProgress(share) how much of the boot prefetch has arrived, for
+    // an image that the kernel's worker fetches. A page can't see a worker's
+    // requests, so this file, as its service worker (serveImageProgress),
+    // counts the image's bytes, for the page whose token is in the image
+    // URL's fragment. Resolves to that URL, or to null when the browser has
+    // no service worker to count with.
+    async function watchImage(onProgress) {
+        const workers = navigator.serviceWorker;
+        if (!workers || !global.isSecureContext) {
+            return null;
+        }
+        const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+        try {
+            await workers.register("./repl.js");
+            await workers.ready;
+            if (!workers.controller) {
+                await new Promise((resolve) => {
+                    const timer = setTimeout(resolve, CONTROLLER_WAIT_MS);
+                    workers.addEventListener(
+                        "controllerchange",
+                        () => {
+                            clearTimeout(timer);
+                            resolve();
+                        },
+                        { once: true },
+                    );
+                });
+            }
+            if (!workers.controller) {
+                return null;
+            }
+        } catch (error) {
+            console.warn(error);
+            return null;
+        }
+        let shown = 0;
+        workers.addEventListener("message", (event) => {
+            const { replImage, loaded, total } = event.data ?? {};
+            if (replImage !== token || !(total > 0)) {
+                return;
+            }
+            const share = Math.min(1, loaded / total);
+            if (share <= shown) {
+                return;
+            }
+            shown = share;
+            onProgress(share);
+        });
+        const url = new URL(IMAGE_URL);
+        url.hash = `repl=${token}`;
+        return url.href;
+    }
+
     // The image for createKernel(), and whether the kernel can run in a
     // worker: a disk of our own can't be passed to one.
-    async function findImage() {
+    async function findImage(onProgress) {
         if (!OPENED_FROM_DISK && (await canRead(IMAGE_URL))) {
             // GitHub Pages gives one file different ETags. The name says
             // which image it is.
-            const distro = { kind: "http", url: IMAGE_URL, ignoreValidator: true };
+            const url = await watchImage(onProgress);
+            const distro = {
+                kind: "http",
+                url: url ?? IMAGE_URL,
+                ignoreValidator: true,
+            };
             return { distro, worker: true };
         }
         if (await canRead(SITE_IMAGE_URL)) {
-            return { distro: siteDisk(), worker: false };
+            return { distro: siteDisk(onProgress), worker: false };
         }
         const { host } = new URL(SITE_IMAGE_URL);
         throw Object.assign(new Error("Debian's image can't be read"), {
@@ -945,6 +1237,14 @@ END
             "Download Debian's boot files (16 MB) and boot",
             "Start a shell",
         ]);
+        // The boot files: the image's prefetch, as it arrives. Parts that
+        // arrive after booting are not shown.
+        let booting = true;
+        const bootFiles = (share) => {
+            if (booting) {
+                startUp.progress(`${Math.min(99, Math.floor(100 * share))}%`);
+            }
+        };
 
         load.start();
         [terminal] = await Promise.all([
@@ -959,25 +1259,31 @@ END
         load.done(`Downloaded unkernel ${SHORT_VERSION} and xterm.js`);
 
         loadKernel.start();
-        image = await findImage();
+        image = await findImage(bootFiles);
         const claim = await Repl.claimStorage("linux");
         ownsDisk = claim === "ours";
         try {
-            await boot(({ stage, what, loaded, done }) => {
-                if (stage !== "download" || what !== "kernel") {
+            await boot(({ stage, what, loaded, total, done }) => {
+                if (stage !== "download") {
                     return;
                 }
-                const share = Math.floor((100 * loaded) / KERNEL_BYTES);
-                loadKernel.progress(`${Math.min(99, share)}%`);
-                if (done) {
-                    loadKernel.done("Downloaded the kernel");
-                    startUp.start();
+                if (what === "kernel") {
+                    const share = Math.floor((100 * loaded) / KERNEL_BYTES);
+                    loadKernel.progress(`${Math.min(99, share)}%`);
+                    if (done) {
+                        loadKernel.done("Downloaded the kernel");
+                        startUp.start();
+                    }
+                } else if (what === "distro" && total > 0) {
+                    bootFiles(loaded / total);
                 }
             });
+            booting = false;
             startUp.done("Booted Debian GNU/Linux");
             open.start();
             await openShell();
         } catch (error) {
+            booting = false;
             // Without a stage it is from a program in the machine. A download
             // that failed ("distro" is the image) is no reason to delete
             // anything.
@@ -1013,6 +1319,13 @@ END
     /* --------------------------------------------------------------------- */
     /* Engine                                                                */
     /* --------------------------------------------------------------------- */
+
+    // The page registers this file as its service worker too: without a
+    // document it is only the worker's side.
+    if (!global.document) {
+        serveImageProgress();
+        return;
+    }
 
     Repl.createConsole({
         name: "linux",
@@ -1079,4 +1392,4 @@ END
         complete,
         addFiles: addToDirectory,
     });
-})(window);
+})(self);
