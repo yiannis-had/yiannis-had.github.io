@@ -9,6 +9,9 @@
  *         { command }     a line that starts with a backslash
  *   Repl.sql.isUnfinished(source)
  *       Does source need another line?
+ *   Repl.sql.changesEveryRow(source)
+ *       Does it end with an update or a delete that has neither a where nor a
+ *       semicolon? The where may be still to come.
  *   Repl.sql.quote(text)
  *       text as an SQL string.
  *   Repl.sql.formatTable(result, maxChars)
@@ -204,7 +207,14 @@
                 continue; // only spaces and comments
             }
 
-            const part = { sql, isUnfinished: isOpen || endsUnfinished(tokens) };
+            const part = {
+                sql,
+                isUnfinished: isOpen || endsUnfinished(tokens),
+                changesEveryRow:
+                    ["update", "delete"].includes(tokens[0]) &&
+                    !tokens.includes("where") &&
+                    tokens.at(-1) !== ";",
+            };
             parts.push(part);
             const takesRows =
                 tokens[0] === "copy" &&
@@ -226,6 +236,9 @@
 
     const isUnfinished = (source) =>
         splitScript(source).at(-1)?.isUnfinished ?? false;
+
+    const changesEveryRow = (source) =>
+        splitScript(source).at(-1)?.changesEveryRow ?? false;
 
     // With E'' a backslash means the same whatever the server's settings.
     const quote = (text) =>
@@ -346,6 +359,7 @@
     Repl.sql = {
         splitScript,
         isUnfinished,
+        changesEveryRow,
         quote,
         formatTable,
         formatRecords,

@@ -51,6 +51,8 @@
     /* --------------------------------------------------------------------- */
 
     const INPUT_FILE = "/run/repl/input";
+    // One for all shells, also those of root.
+    const HISTORY_FILE = "/home/user/.bash_history";
     // Ctrl+U first, to drop what a program was sent and didn't read.
     const RUN_COMMAND = "\x15. /run/repl/run\r";
 
@@ -59,7 +61,8 @@
      * a login shell (sudo su).
      *
      * run: \033c empties the terminal, and marker C says that the command's
-     * own output starts.
+     * own output starts, and from which shell. A history file that root made
+     * would be closed to the user.
      *
      * _repl_prompt: marker P says that the shell is at its prompt. The console
      * draws the prompt. "more" means that the visitor sent something that no
@@ -69,6 +72,18 @@
      *
      * command_not_found_handle: the image's own installs the missing command
      * without asking.
+     *
+     * look: says what runs in front of a shell ($1), as "name;waits;secret;
+     * interactive;process group". It follows programs that have a terminal of
+     * their own for what they run, such as sudo. Of several programs it means
+     * the one that waits, or else the first; if that is a shell or sudo, the
+     * newest. A program waits if it reads the terminal
+     * (system call 63), or waits for anything (22, 72, 73) while it handles
+     * each key itself, as line editors do. It asks for a secret if the
+     * terminal handles the line but doesn't show it.
+     *
+     * Python's simple prompt leaves the indentation to the visitor. The new one
+     * adds its own, which can't be seen in the console's input.
      *
      * apt.conf: the mirror refuses the question (a CORS preflight) that the
      * browser asks it before a request with If-Modified-Since, which apt sends
@@ -80,10 +95,61 @@
         mkdir -p /run/repl
         cat > /run/repl/run <<'END'
 _repl_status=$?
-printf '\033c\033]133;C\a'
-cat ${INPUT_FILE} >> ~/.bash_history
+printf '\033c\033]133;C;%s\a' "$$"
+{
+    [ -e ${HISTORY_FILE} ] || install -o user -g user -m 600 /dev/null ${HISTORY_FILE}
+    cat ${INPUT_FILE} >> ${HISTORY_FILE}
+} 2>/dev/null
 (exit $_repl_status)
 . ${INPUT_FILE}
+END
+        cat > /run/repl/look <<'END'
+awk -v shell="$1" '
+    {
+        pid = $1
+        sub(/^.*\) /, "")
+        parent[pid] = $2; group[pid] = $3; tty[pid] = $5; front[pid] = $6
+    }
+    END {
+        here = tty[shell]
+        do {
+            leader = ""
+            for (pid in tty) if (tty[pid] == here) leader = front[pid]
+            next_one = ""
+            for (pid in tty)
+                if (tty[pid] && tty[pid] != here && tty[parent[pid]] == here && group[parent[pid]] == leader)
+                    next_one = tty[pid]
+            if (next_one) here = next_one
+        } while (next_one && ++steps < 9)
+        printf "%s %s", here % 256, leader
+        for (pid in tty) if (tty[pid] == here && group[pid] == leader) printf " %s", pid
+        printf "\n"
+    }
+' /proc/[0-9]*/stat 2>/dev/null | {
+    read -r number leader pids
+    tty=/dev/pts/$number waits= secret= interactive= raw=
+    case $(stty -a -F "$tty") in
+        *-icanon*) raw=1 interactive=1 ;;
+        *" -echo "*) secret=1 ;;
+    esac
+    front=$leader newest=0
+    for pid in $pids; do
+        [ "$pid" -gt "$newest" ] && newest=$pid
+    done
+    case $(cat "/proc/$leader/comm") in bash | sh | sudo | '') front=$newest ;; esac
+    for pid in $pids; do
+        was=$waits
+        read -r call fd _ < "/proc/$pid/syscall"
+        case $call in
+            63) case $(readlink "/proc/$pid/fd/$((fd))") in "$tty" | /dev/tty) waits=1 ;; esac ;;
+            22 | 72 | 73) [ "$raw" ] && waits=1 ;;
+        esac
+        [ "$waits" != "$was" ] && front=$pid
+    done
+    name=$(cat "/proc/$front/comm")
+    [ "$(tr '\0' ' ' < "/proc/$front/cmdline")" = "$name " ] && interactive=1
+    echo "$name;$waits;$secret;$interactive;$leader"
+} 2>/dev/null
 END
         cat > /etc/profile.d/kw-repl.sh <<'END'
 _repl_prompt() {
@@ -95,9 +161,9 @@ _repl_prompt() {
 }
 PROMPT_COMMAND=('' _repl_prompt)
 HISTFILE=/dev/null
-export PAGER=cat
+export PAGER=cat PYTHON_BASIC_REPL=1
 history() {
-    case $1 in -c) : > ~/.bash_history ;; *) cat -n ~/.bash_history ;; esac
+    case $1 in -c) : > ${HISTORY_FILE} ;; *) cat -n ${HISTORY_FILE} ;; esac
 }
 command_not_found_handle() {
     local package answer
@@ -146,6 +212,11 @@ END
     // Text that is entered while a command starts is the next command, and
     // only later input for this one, if it is still running.
     const INPUT_DELAY_MS = 300;
+    // How soon to look at the program after it has printed or got something,
+    // how often at most, and how seldom while nothing happens.
+    const LOOK_DELAY_MS = 150;
+    const LOOK_PAUSE_MS = 500;
+    const MAX_LOOK_DELAY_MS = 8000;
     // How long a program gets to react to Ctrl+C.
     const STOP_TIMEOUT_MS = 2000;
 
@@ -188,9 +259,23 @@ END
     let replacement = null;
 
     let inputTimer = 0;
+    // The process ID of the shell that runs the command.
+    let shellId = "";
+    // Does the command take input yet?
+    let takesInput = false;
+    // The next look at the program in front, when it is due, and the last one.
+    let lookTimer = 0;
+    let lookDue = Infinity;
+    let lastLook = 0;
+    // Counts what makes the result of an earlier look worthless.
+    let changes = 0;
+    // What was entered in programs, by their names.
+    const histories = new Map();
     // Ctrl+C came before the command had started.
     let stopEarly = false;
     let printedBytes = 0;
+    // Until the visitor was told otherwise.
+    let wasOnline = true;
     // What had been printed when a program was found to ignore Ctrl+C.
     let ignoredAt = -1;
 
@@ -200,11 +285,130 @@ END
 
     function sendLine(text) {
         type(text.replaceAll("\n", ENTER) + ENTER);
+        const isCommand = reader.history === ui.commandHistory;
+        if (isCommand && text.trim()) {
+            machine
+                .exec("sh", ["-c", `cat >> ${HISTORY_FILE}`], { input: `${text}\n` })
+                .catch(console.error);
+        }
+        // What comes next may be a password: keep nothing until the next look.
+        changes++;
+        takeInput({ asks: reader.asks, name: reader.name });
+        lookSoon();
+    }
+
+    let reader = null;
+
+    function takeInput(found) {
+        reader = { ...found, onText: sendLine, onKey: sendKey };
+        ui.takeInput(reader);
+    }
+
+    function lookSoon(delay = LOOK_DELAY_MS) {
+        const now = performance.now();
+        const due = Math.max(now + delay, lastLook + LOOK_PAUSE_MS);
+        if (!takesInput || due >= lookDue) {
+            return;
+        }
+        clearTimeout(lookTimer);
+        lookDue = due;
+        lookTimer = setTimeout(() => {
+            lookDue = Infinity;
+            lastLook = due;
+            // It fails if the machine stops meanwhile.
+            look(delay).catch(console.debug);
+        }, due - now);
+    }
+
+    function stopLooking() {
+        clearTimeout(lookTimer);
+        lookDue = Infinity;
+        takesInput = false;
+        changes++;
+    }
+
+    // What the script `look` says of the program in front.
+    async function findFront() {
+        const { stdout } = await machine.exec("sh", ["/run/repl/look", shellId], {
+            user: "root",
+        });
+        return stdout.trim().split(";");
+    }
+
+    // Finds out which program is in front, and whether it waits for input.
+    async function look(delay) {
+        const changesBefore = changes;
+        const [name, waits, isSecret, isInteractive] = await findFront();
+        const history =
+            isInteractive && !isSecret ? await historyOf(name) : undefined;
+        if (changes !== changesBefore) {
+            return;
+        }
+        takeInput({
+            asks: Boolean(waits),
+            isSecret: Boolean(isSecret),
+            history,
+            // The shell itself is no news.
+            name: name === "bash" ? "" : name,
+            leave: LEAVE_KEYS[name],
+        });
+        if (!waits) {
+            lookSoon(Math.min(2 * delay, MAX_LOOK_DELAY_MS));
+        }
+    }
+
+    // For those that are hard to guess. vi refuses this if a file has changed,
+    // and says what to do.
+    const LEAVE_KEYS = {
+        nano: "Ctrl+X",
+        vi: "Esc :q Enter",
+        vim: "Esc :q Enter",
+        less: "q",
+        man: "q",
+        top: "q",
+        htop: "q",
+        tmux: "Ctrl+B D",
+    };
+    // These have nothing to save.
+    const VIEWERS = ["less", "more", "man", "top", "htop", "watch"];
+
+    // The programs get the signal that their terminal is gone. nano then saves
+    // to another file, and vi keeps what it needs for `vi -r`.
+    async function closeScreen() {
+        const [name, , , , group] = await findFront();
+        const question = `Close ${name}? Changes that aren't saved in it may be lost.`;
+        if (!/^\d+$/.test(group) || SHELLS.includes(name)) {
+            interrupt();
+        } else if (VIEWERS.includes(name) || global.confirm(question)) {
+            await machine.exec(
+                "sh",
+                ["-c", 'kill -HUP "-$1"; sleep 1; kill -KILL "-$1" 2>/dev/null', "sh", group],
+                { user: "root" },
+            );
+        }
+    }
+
+    const SHELLS = ["bash", "sh", "dash", "zsh", "fish", "ksh"];
+
+    // Many programs keep their own in a file that is called like them, without
+    // a version: ~/.python_history, ~/.sqlite_history.
+    async function historyOf(name) {
+        if (SHELLS.includes(name)) {
+            return ui.commandHistory;
+        }
+        if (!histories.has(name)) {
+            const file = `.${name.replace(/[\d.]+$/, "")}_history`;
+            const { stdout } = await machine.exec("tail", ["-n", "100", file]);
+            const lines = stdout.split("\n").filter(Boolean);
+            histories.set(name, Repl.createHistory(lines));
+        }
+        return histories.get(name);
     }
 
     // Keys that the console leaves to a program that reads input. The text is
     // what was typed before the key, and goes with it.
     function sendKey(key, { ctrl, text }) {
+        lookSoon();
         if (ctrl) {
             const control = { d: END_OF_INPUT, z: SUSPEND }[key.toLowerCase()];
             if (control) {
@@ -226,6 +430,7 @@ END
     function onMarker(marker) {
         const [kind, more, sign, home, ...path] = marker.split(";");
         if (kind === "C") {
+            shellId = more;
             onCommandStart();
         } else if (kind === "P" && phase !== "starting") {
             isRoot = sign === "#";
@@ -248,10 +453,11 @@ END
     function onCommandStart() {
         phase = "running";
         terminal.openOutput({ running: true });
-        inputTimer = setTimeout(
-            () => ui.takeInput(sendLine, sendKey),
-            INPUT_DELAY_MS,
-        );
+        inputTimer = setTimeout(() => {
+            takesInput = true;
+            takeInput({});
+            lookSoon(0);
+        }, INPUT_DELAY_MS);
         if (stopEarly) {
             type(INTERRUPT);
         }
@@ -261,6 +467,7 @@ END
     function onPrompt() {
         phase = "ready";
         clearTimeout(inputTimer);
+        stopLooking();
         terminal.closeOutput();
         terminal.openOutput({ running: false }); // for background jobs
         atPrompt?.();
@@ -283,6 +490,7 @@ END
                 }
                 printedBytes += value.length;
                 saveSoon();
+                lookSoon();
                 await terminal.write(value);
             }
         } catch (error) {
@@ -397,6 +605,14 @@ END
         type(RUN_COMMAND);
         await over;
         await replacement;
+        if (navigator.onLine) {
+            wasOnline = true;
+        } else if (wasOnline) {
+            wasOnline = false;
+            ui.note(
+                "You are offline. Programs are downloaded when they first run, so some don't work until you are back.",
+            );
+        }
     }
 
     function interrupt() {
@@ -462,23 +678,9 @@ END
         const before = text.slice(0, caret - quoted.length);
         const word = quoted.replace(/\\(.)/g, "$1");
         const { typed, names } = await listNames(before, word);
-        const choices = [...new Set(names)]
-            .filter((name) => name && name.startsWith(typed))
-            .sort();
-        if (choices.length === 0) {
-            return { insert: "", choices };
-        }
-
-        let common = choices[0];
-        for (const choice of choices) {
-            while (!choice.startsWith(common)) {
-                common = common.slice(0, -1);
-            }
-        }
-        const rest = common
-            .slice(typed.length)
-            .replace(/[\s'"\\$&|;<>()*?[\]#~`!{}]/g, "\\$&");
-        const isWhole = choices.length === 1 && !common.endsWith("/");
+        const { insert, choices } = Repl.completeName(typed, names);
+        const rest = insert.replace(/[\s'"\\$&|;<>()*?[\]#~`!{}]/g, "\\$&");
+        const isWhole = choices.length === 1 && !choices[0].endsWith("/");
         return { insert: isWhole ? `${rest} ` : rest, choices };
     }
 
@@ -502,9 +704,8 @@ END
         }
     }
 
-    // Lets the visitor pick files, and resolves to their names.
-    async function addFiles(folder, user) {
-        const files = await Repl.pickFiles({ multiple: true });
+    // Resolves to the names.
+    async function addFiles(files, folder, user) {
         for (const file of files) {
             const bytes = new Uint8Array(await file.arrayBuffer());
             await writeFile(`${folder}/${file.name}`, bytes, { user, keep: true });
@@ -516,7 +717,8 @@ END
     // printed, and so is the message of an error.
     const commands = {
         async upload({ cwd, uid }) {
-            const names = await addFiles(cwd, uid);
+            const files = await Repl.pickFiles({ multiple: true });
+            const names = await addFiles(files, cwd, uid);
             return names.map((name) => `${name}\n`).join("");
         },
 
@@ -542,6 +744,13 @@ END
             }
         },
     };
+
+    async function addToDirectory(files) {
+        const names = await addFiles(files, directory, shellUser());
+        if (names.length > 0) {
+            ui.note(`Added ${names.join(", ")} to ${directory}`);
+        }
+    }
 
     // Linux takes seconds to write files to its disk, and the tab may be
     // closed by then. So they are saved whenever the output pauses.
@@ -740,6 +949,7 @@ END
                 onInput: type,
                 onMarker,
                 onResize: (cols, rows) => shell?.resize(cols, rows),
+                onClose: () => closeScreen().catch(console.error),
             }),
             loadSdk(),
         ]);
@@ -788,7 +998,7 @@ END
         ui.note("Deleting all files and packages…");
         await machine?.stop();
         await sdk.resetDataDisk();
-        global.location.reload();
+        ui.reload();
     }
 
     /* --------------------------------------------------------------------- */
@@ -806,16 +1016,14 @@ END
         restartNote: "Files and packages stay, programs and variables don't.",
         meta: 'built with <a href="https://github.com/pithings/unkernel" target="_blank" rel="noopener noreferrer">unkernel</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
         keys: [
-            { label: "ctrl+c", key: "c", ctrl: true },
-            { label: "ctrl+d", key: "d", ctrl: true },
+            { label: "ctrl", holds: true },
             { label: "esc", key: "Escape" },
-            "/", "-", "|", "~", "$", ">", "&", "*",
-            { label: "ctrl+z", key: "z", ctrl: true },
-            { label: "ctrl+x", key: "x", ctrl: true },
+            { label: "ctrl+d", key: "d", ctrl: true },
+            "/", "-", "|", "~", "$", ">", "&", "*", "\\",
         ],
+        exit: "exit",
         examples: ["ls -la /", "cat /etc/os-release", "top", "apt install git"],
         help: [
-            ["Ctrl+D", "End what you type for a program"],
             ["Ctrl+Z", "Pause a program; fg goes on with it"],
             ["Shift+Tab", "Leave a full-screen program"],
             ["upload", "Put files from this device into the current folder"],
@@ -828,12 +1036,8 @@ END
                 machine && {
                     label: "Add files",
                     detail: "To the current folder. The same as upload",
-                    async run() {
-                        const names = await addFiles(directory, shellUser());
-                        if (names.length > 0) {
-                            ui.note(`Added ${names.join(", ")} to ${directory}`);
-                        }
-                    },
+                    run: async () =>
+                        addToDirectory(await Repl.pickFiles({ multiple: true })),
                 },
                 machine && {
                     label: "Download a file",
@@ -864,5 +1068,6 @@ END
         run,
         interrupt,
         complete,
+        addFiles: addToDirectory,
     });
 })(window);

@@ -33,6 +33,11 @@
  *
  *   Repl.copyText(text)
  *       Puts text on the clipboard. Rejects if the browser refuses.
+ *
+ *   Repl.completeName(typed, names)
+ *       What an engine's complete() resolves to, for the start of a name and
+ *       what the whole name can be: { insert, choices }, where insert is what
+ *       all the choices go on with.
  */
 (function (global) {
     "use strict";
@@ -205,5 +210,18 @@
         if (!copied) {
             throw new Error("The browser didn't allow copying");
         }
+    };
+
+    Repl.completeName = function completeName(typed, names) {
+        const choices = [...new Set(names)]
+            .filter((name) => name && name.startsWith(typed))
+            .sort();
+        let common = choices[0] ?? typed;
+        for (const choice of choices) {
+            while (!choice.startsWith(common)) {
+                common = common.slice(0, -1);
+            }
+        }
+        return { insert: common.slice(typed.length), choices };
     };
 })(window);

@@ -18,6 +18,10 @@
  *   replace(start, end, text)   replace a part, leaving the caret after it
  *   newline(at)                 add an indented line, at the caret by default
  *   moveToEnd()
+ *   deleteNext()                the character after the caret
+ *   lineKey(letter)             what Ctrl+E, Ctrl+U and Ctrl+K do in a shell: go
+ *                               to the end of the line, delete up to the caret,
+ *                               or delete what follows it
  *   erase()                     empty the input so that undo can't bring the
  *                               text back, for what a program was given
  *   press({ key, shiftKey })    what an editing key does here; true if it did
@@ -25,13 +29,14 @@
  *   moveCaret(key)              what an arrow key does by itself, which a
  *                               button has to imitate
  *   remember(text)              add to the history
- *   setHistory(texts)
+ *   useHistory(history)         what Up and Down go through, from now on
  *   search()                    recall the next older entry that contains
- *                               what was typed
+ *                               what was typed; false if there is none
  *
- *   Repl.addToHistory(history, text)
- *
- * returns a list of commands with one more, without the oldest if it is long.
+ *   Repl.createHistory(lines)   { lines, add(text) }, the newest line last
+ *   Repl.addToHistory(lines, text)
+ *                               a new list with one more, without the oldest
+ *                               if it is long
  */
 (function (global) {
     "use strict";
@@ -47,13 +52,22 @@
         return /^(?: {0,3}\t| {0,4})/.exec(line)[0].length;
     }
 
-    Repl.addToHistory = function addToHistory(history, text) {
-        const others = history.at(-1) === text ? history.slice(0, -1) : history;
+    Repl.addToHistory = function addToHistory(lines, text) {
+        const others = lines.at(-1) === text ? lines.slice(0, -1) : lines;
         return [...others, text].slice(-HISTORY_LIMIT);
     };
 
+    Repl.createHistory = function createHistory(lines = []) {
+        return {
+            lines,
+            add(text) {
+                this.lines = Repl.addToHistory(this.lines, text);
+            },
+        };
+    };
+
     Repl.createEditor = function createEditor(input, { indentAfter, onChange }) {
-        let history = [];
+        let history = Repl.createHistory();
         // Where Up and Down are in the history. Past its end is the draft.
         let position = 0;
         let draft = "";
@@ -72,8 +86,8 @@
             input.style.height = `${input.scrollHeight}px`;
             form.style.height = "";
             // A recalled command that was changed is a new draft.
-            if (input.value !== history[position]) {
-                position = history.length;
+            if (input.value !== history.lines[position]) {
+                position = history.lines.length;
             }
             onChange();
         }
@@ -213,11 +227,12 @@
         /* ------------------------------------------------------------------ */
 
         function recall(next) {
-            if (position === history.length) {
+            const { lines } = history;
+            if (position === lines.length) {
                 draft = input.value;
             }
             position = next;
-            setText(history[position] ?? draft);
+            setText(lines[position] ?? draft);
         }
 
         // Up recalls history from anywhere on the first line and Down from
@@ -232,7 +247,7 @@
                 return false;
             }
             const next = position + (key === "ArrowUp" ? -1 : 1);
-            if (next >= 0 && next <= history.length) {
+            if (next >= 0 && next <= history.lines.length) {
                 recall(next);
             }
             return true;
@@ -256,6 +271,23 @@
             moveToEnd() {
                 input.setSelectionRange(input.value.length, input.value.length);
             },
+            deleteNext() {
+                const { value, selectionStart: caret } = input;
+                const [next = ""] = value.slice(caret);
+                replace(caret, caret + next.length, "");
+            },
+            lineKey(letter) {
+                const { value, selectionStart: caret } = input;
+                const next = value.indexOf("\n", caret);
+                const end = next < 0 ? value.length : next;
+                if (letter === "e") {
+                    input.setSelectionRange(end, end);
+                } else if (letter === "u") {
+                    replace(lineStart(caret), caret, "");
+                } else {
+                    replace(caret, end, "");
+                }
+            },
             erase() {
                 input.value = "";
                 changed();
@@ -276,6 +308,15 @@
                     case "ArrowUp":
                     case "ArrowDown":
                         return !shiftKey && browseHistory(key);
+                    case "Escape": {
+                        // Back from the history to what was typed.
+                        const end = history.lines.length;
+                        if (position === end) {
+                            return false;
+                        }
+                        recall(end);
+                        return true;
+                    }
                     default:
                         return false;
                 }
@@ -283,23 +324,27 @@
             moveCaret,
 
             remember(text) {
-                history = Repl.addToHistory(history, text);
-                position = history.length;
+                history.add(text);
+                position = history.lines.length;
                 draft = "";
             },
-            setHistory(texts) {
-                history = texts.slice(-HISTORY_LIMIT);
-                position = history.length;
+            useHistory(next) {
+                if (next !== history) {
+                    history = next;
+                    position = history.lines.length;
+                    draft = "";
+                }
             },
             search() {
-                const typed =
-                    position === history.length ? input.value : draft;
-                const found = history.findLastIndex(
+                const { lines } = history;
+                const typed = position === lines.length ? input.value : draft;
+                const found = lines.findLastIndex(
                     (text, index) => index < position && text.includes(typed),
                 );
                 if (found >= 0) {
                     recall(found);
                 }
+                return found >= 0;
             },
         };
     };

@@ -20,9 +20,12 @@
  *   restartNote         Shown with "Restart", which reloads the page: what is
  *                       kept and what is lost. Read each time the panel opens.
  *   meta                Footer markup. A constant of ours: it is not escaped.
- *   keys                The key row on touch screens, after tab and arrows. A
- *                       string is typed. { label, key, ctrl? } is pressed,
- *                       such as { label: "ctrl+c", key: "c", ctrl: true }.
+ *   keys                The key row on touch screens, after tab, arrows and
+ *                       Ctrl+C. A string is typed. { label, key, ctrl? } is
+ *                       pressed, such as { label: "ctrl+d", key: "d", ctrl:
+ *                       true }. { label: "ctrl", holds: true } makes the next
+ *                       key one with Ctrl, also from the on-screen keyboard.
+ *   exit                The command that Ctrl+D runs when the input is empty.
  *   examples            [text]. Offered under the welcome line. A click puts
  *                       one into the input, and never runs it.
  *   help                [[keys, what they do]]. Rows of the panel, after the
@@ -50,8 +53,9 @@
  *   welcome()           [string or { code }]. The first line. Called once,
  *                       after start().
  *   isIncomplete?(source, { explicit })
- *                       May be async. True if source needs another line. The
- *                       only place that decides this: run() is never asked.
+ *                       May be async. True if source needs another line, or a
+ *                       text for the visitor that says why. The only place
+ *                       that decides this: run() is never asked.
  *                       Called before anything is shown, while the visitor
  *                       may go on typing. explicit: from the run button or
  *                       Ctrl+Enter, so don't wait for a blank line, only for
@@ -70,6 +74,10 @@
  *                       at the caret or, if empty, the choices are listed.
  *                       Null means there is nothing to complete here, and Tab
  *                       indents. Dropped if the input has changed meanwhile.
+ *                       Repl.completeName() makes one from a list of names.
+ *   addFiles?(files)    Async. Takes files that were dropped on the console, at
+ *                       any time that an action can run. A rejection is shown
+ *                       as an error.
  *   history?()          Commands of earlier visits, oldest first, for engines
  *                       that keep them themselves. Called once, after start().
  *                       Without it the console keeps the history.
@@ -82,8 +90,8 @@
  *                       page once a frame, and when the command is over.
  *                       Escape sequences are not interpreted.
  *   remainingOutput()   Characters that the running command can still write.
- *                       Beyond that write() drops text and says so. Errors may
- *                       go a little further: always write them.
+ *                       Of what goes beyond that, write() shows only the end,
+ *                       when the command is over. So always write errors.
  *   markTruncated()     Says that text is missing, if you leave some out.
  *   note(text)          A dim line. Not output: not counted, not copied.
  *   addOutput()         Returns an element for the engine to fill, below what
@@ -107,27 +115,44 @@
  *   setPrompt(prompt, continuationPrompt?)
  *                       Shown at once, or when the running command is over.
  *   suggest(text)       Puts text into the input, for the visitor to run.
- *   takeInput(onText, onKey?)
- *                       Call it when the running command starts to read input.
- *                       Until takeInput(null), or the end of the command, what
- *                       the visitor enters goes to onText(text), without the
- *                       final line break, instead of waiting for its turn. It
- *                       is never kept or shown, since it may be a password, so
- *                       show it if the program doesn't. What was entered
+ *   takeInput(reader)   Call it when the running command starts to read input,
+ *                       and again when something below changes. Until
+ *                       takeInput(null), or the end of the command, what the
+ *                       visitor enters goes to reader.onText(text), without
+ *                       the final line break, instead of waiting for its turn.
+ *                       It isn't shown, so show it if the program doesn't. What was entered
  *                       before the call is put aside, and runs as a command
  *                       after this one. While it takes input, Enter sends it
  *                       on touch screens too.
- *                       onKey(key, { ctrl, text }) is asked about Ctrl with
- *                       any key but C and L, and about every other key that
- *                       isn't text or Enter. key is a KeyboardEvent.key: "d",
- *                       "Tab", "Backspace". text is what is in the input.
- *                       Return true to take both the key and the text, else
- *                       the key does what it always does.
+ *                       All of these are optional:
+ *                         asks       The program waits for input now. Then the
+ *                                    button sends, also an empty line. Else it
+ *                                    stops the command while nothing is typed.
+ *                         history    From Repl.createHistory(): earlier lines
+ *                                    for Up, and what is entered is added. Not
+ *                                    for passwords. Without it nothing is kept.
+ *                         isSecret   Show dots instead of what is typed.
+ *                         name       The program, for the toolbar.
+ *                         leave      The keys that leave it while it is a
+ *                                    full-screen one: "Ctrl+X".
+ *                         onKey(key, { ctrl, text })
+ *                                    Is asked about Ctrl with any key but C
+ *                                    and L, and about every other key that
+ *                                    isn't text or Enter. key is a
+ *                                    KeyboardEvent.key: "d", "Tab",
+ *                                    "Backspace". text is what is in the
+ *                                    input. Return true to take both the key
+ *                                    and the text, else the key does what it
+ *                                    always does.
+ *   commandHistory      The history of the console's own commands, for a
+ *                       reader that takes the same ones.
  *   addScreen(screen)   Once, in start(): a place for full-screen programs.
  *                       screen = { element, focus(), key(key, { ctrl }),
- *                       edit(removed, text) }. The element is put over the
- *                       output, hidden, but laid out, so that it can be
- *                       measured.
+ *                       edit(removed, text), close() }. The element is put
+ *                       over the output, hidden, but laid out, so that it can
+ *                       be measured. close() is the stop button's while a
+ *                       program is shown: most of them ignore Ctrl+C. It ends
+ *                       the program, and asks first if something may be lost.
  *   showScreen(), hideScreen()
  *                       On a computer focus() is called, and the element
  *                       handles its own keys. On touch screens the input keeps
@@ -140,13 +165,15 @@
  *                       it changes when a laptop becomes a tablet.
  *   onResize(fn)        Calls fn() when the output area or the text size has
  *                       changed. Not called at first.
+ *   reload()            Reloads the page, also while a command runs. Otherwise
+ *                       the browser asks the visitor first.
  *   died(message)       The runtime is gone. Ends the running command, whose
  *                       promise may stay pending, and offers a restart.
  *                       message: what happened and what is lost.
  *
  * STATE: in data-state on the section, and as a word in the toolbar.
  *
- *   waiting   nothing is downloaded yet; there is a "start" button
+ *   waiting   nothing is downloaded yet; the run button starts it
  *   loading   start() is running; the input can be used already
  *   ready     a command can run
  *   running   a command is running
@@ -160,8 +187,8 @@
 
     // Quicker commands than this don't make the console flicker.
     const SLOW_MS = 300;
-    // The run button becomes the stop button under the visitor's finger. For
-    // this long a second tap doesn't stop anything.
+    // The run button becomes the stop or send button under the visitor's
+    // finger. For this long a second tap does nothing.
     const SECOND_TAP_MS = 500;
     const KEY_REPEAT_DELAY_MS = 400;
     const KEY_REPEAT_MS = 60;
@@ -175,7 +202,16 @@
     // A prompt longer than this gets a line of its own on narrow screens.
     const SHORT_PROMPT_CHARS = 5;
 
+    const RUN_ANYWAY = {
+        keyboard: "run it as it is with Ctrl+Enter. Ctrl+C drops it.",
+        touch: "tap run again to run it as it is.",
+    };
+
     const MODIFIER_KEYS = ["Shift", "Control", "Alt", "Meta", "CapsLock"];
+
+    // With Ctrl, as in a shell. Ctrl+A is left to the browser, which selects
+    // everything, and Ctrl+W can't be had: it closes the tab.
+    const LINE_KEYS = ["e", "u", "k"];
 
     const STATE_WORDS = {
         waiting: "not started",
@@ -192,6 +228,7 @@
         { label: "↓", key: "ArrowDown", name: "down" },
         { label: "↑", key: "ArrowUp", name: "up" },
         { label: "→", key: "ArrowRight", name: "right" },
+        { label: "ctrl+c", key: "c", ctrl: true },
     ];
 
     // spellcheck="false" also keeps Safari from typing curly quotes.
@@ -260,7 +297,7 @@
                 <label class="repl-setting">Wrap long lines <input id="repl-wrap" type="checkbox" /></label>
                 <label class="repl-setting">Enter runs the command <input id="repl-enter-runs" type="checkbox" /></label>
                 <label class="repl-setting">Keep history on this device <input id="repl-keep-history" type="checkbox" /></label>
-                <h2>Keys</h2>
+                <h2 id="repl-help-title"></h2>
                 <dl id="repl-help" class="repl-help"></dl>
             </div>
         </dialog>`;
@@ -286,7 +323,8 @@
 
     // The handle at the right edge. The CSS has the limits, and hides the
     // handle where the console has no room to grow.
-    function setUpWidth(handle, container) {
+    // onDone() is called after the mouse has moved it.
+    function setUpWidth(handle, container, onDone) {
         function setWidth(width) {
             container.style.setProperty("--console-width", width && `${width}px`);
             describeWidth();
@@ -317,6 +355,7 @@
         });
         handle.addEventListener("lostpointercapture", () => {
             handle.onpointermove = null;
+            onDone();
         });
         handle.addEventListener("dblclick", () => choose(null));
         handle.addEventListener("focus", describeWidth);
@@ -381,15 +420,31 @@
         // A command or an action has run for long enough to show it.
         let slow = false;
         let slowTimer = 0;
-        // When the stop button starts to work.
-        let stopFrom = 0;
+        // When a command was started, and when a program was sent something.
+        let startedAt = 0;
+        let sentAt = 0;
 
         let { prompt, continuationPrompt } = engine;
         let continuation = false;
 
-        // What the running command takes: see ui.takeInput().
-        let onText = null;
-        let onKey = null;
+        // What takes the input of the running command: see ui.takeInput().
+        let reader = null;
+        // For a reader without one.
+        const noHistory = Repl.createHistory();
+        // Of the commands themselves.
+        let commands = Repl.createHistory();
+
+        // Ctrl+R came with an empty input: what is typed now is searched for.
+        // "failed" if nothing has that.
+        let searching = false;
+
+        // The ctrl key of the key row is waiting for the next key.
+        let holdsCtrl = false;
+        // How long the text was before the last change.
+        let lastLength = 0;
+
+        // Ends the state "waiting".
+        let startNow = null;
 
         let screen = null;
         let screenShown = false;
@@ -399,12 +454,15 @@
         const isWorking = () =>
             state === "running" || (acting && state === "ready");
         const mayRun = () => state === "ready" && !checking && !acting;
-        const maySend = () => state === "running" && (onText || screenShown);
+        const maySend = () => state === "running" && (reader || screenShown);
+        const isAsked = () =>
+            state === "running" && !screenShown && Boolean(reader?.asks);
         // An answer to a program is one line, whatever Enter does otherwise.
         const enterSends = () => enterRuns() || maySend();
 
         function setState(next) {
             state = next;
+            searching = false;
             stateChanged();
         }
 
@@ -432,49 +490,85 @@
             replEl.dataset.state = state;
             replEl.toggleAttribute("data-busy", slow || state === "loading");
             if (slow || !isWorking()) {
-                element("state").textContent = STATE_WORDS[slow ? "running" : state];
+                element("state").textContent = slow
+                    ? `${STATE_WORDS.running} ${reader?.name ?? ""}`
+                    : STATE_WORDS[state];
             }
+            replEl.toggleAttribute("data-secret", Boolean(reader?.isSecret));
             replEl.toggleAttribute("data-screen", screenShown);
             // On a computer the keys go to the program itself.
             inputEl.disabled = screenShown && !isTouch();
             inputEl.enterKeyHint = enterSends() ? "send" : "enter";
             clearButton.disabled = state !== "ready" && state !== "running";
             element("newline").hidden = !enterRuns();
-            element("hint").replaceChildren(
-                ...hints().map(([keys, effect]) => {
-                    const hint = document.createElement("span");
-                    hint.append(createKbd(keys), ` ${effect}`);
-                    return hint;
-                }),
-            );
+            // A program that runs, or the text in an editor, would be lost.
+            global.onbeforeunload =
+                slow && state === "running"
+                    ? (event) => event.preventDefault()
+                    : null;
             showInput();
         }
 
         // What also depends on the input. While a quick command runs, nothing
         // changes.
         function showInput() {
-            if (maySend() && editor.value) {
+            if (screenShown) {
+                runButton.textContent = "close";
+            } else if (isAsked() || (maySend() && editor.value)) {
                 runButton.textContent = "send";
             } else if (!isWorking()) {
                 runButton.textContent = "run";
             } else if (slow) {
                 runButton.textContent = engine.interrupt ? "stop" : "run";
             }
+            if (state === "waiting") {
+                runButton.textContent = "start";
+            }
             runButton.disabled = isWorking()
                 ? !engine.interrupt && !maySend()
-                : state !== "ready";
+                : state !== "ready" && state !== "waiting";
 
-            const text = slow ? "…" : continuation ? continuationPrompt : prompt;
+            const text =
+                searching ? (searching === "failed" ? "not found:" : "find:")
+                : slow ? (isAsked() ? "›" : "…")
+                : continuation ? continuationPrompt
+                : prompt;
             element("prompt").textContent = text;
             element("form").toggleAttribute(
                 "data-long-prompt",
                 text.length > SHORT_PROMPT_CHARS,
             );
+            showHints();
+        }
+
+        let shownHints = "";
+
+        function showHints() {
+            const next = hints();
+            if (String(next) === shownHints) {
+                return;
+            }
+            shownHints = String(next);
+            element("hint").replaceChildren(
+                ...next.map(([keys, effect]) => {
+                    const hint = document.createElement("span");
+                    hint.append(createKbd(keys), ` ${effect}`);
+                    return hint;
+                }),
+            );
         }
 
         function hints() {
             if (screenShown) {
-                return []; // the program has keys of its own
+                const { leave, name } = reader ?? {};
+                return leave ? [[leave, `leaves ${name}`]] : [];
+            }
+            // A touch screen has buttons for everything else.
+            if (isTouch()) {
+                return [];
+            }
+            if (searching) {
+                return [["Enter", "finds"], ["Ctrl+R", "finds an older one"], ["Esc", "cancels"]];
             }
             if (slow) {
                 return [
@@ -482,7 +576,8 @@
                     ...(engine.interrupt ? [["Ctrl+C", "stops the command"]] : []),
                 ];
             }
-            return enterRuns()
+            // Enter in the middle adds a line.
+            return enterRuns() && !editor.value.includes("\n")
                 ? [["Enter", "runs"], ["Shift+Enter", "new line"], ["↑ ↓", "history"]]
                 : [["Enter", "new line"], ["Ctrl+Enter", "runs"]];
         }
@@ -570,16 +665,22 @@
                 send();
             } else if (mayRun()) {
                 submit({ explicit }).catch(console.error);
-            } else if (state !== "waiting" && state !== "error") {
+            } else if (state === "waiting") {
+                typeAhead(); // runs once it has started
+                startNow();
+            } else if (state !== "error") {
                 typeAhead();
             }
         }
 
         function send() {
             const text = editor.value.replace(/\n$/, "");
-            stopFrom = performance.now() + SECOND_TAP_MS;
+            sentAt = performance.now();
+            if (text.trim()) {
+                reader.history?.add(text);
+            }
             editor.erase();
-            onText(text);
+            reader.onText(text);
         }
 
         // As in a terminal, what is typed while a command runs comes next. It
@@ -634,7 +735,7 @@
         }
 
         async function isIncomplete(source, explicit) {
-            // The second time, run it as it is, to show what is wrong with it.
+            // Once the visitor was told, run it as it is, to show what is wrong.
             if (explicit && unfinishedNote) {
                 return false;
             }
@@ -671,12 +772,15 @@
             }
 
             if (incomplete) {
-                addLine(source, explicit ? source.length : caret);
-                if (explicit) {
-                    unfinishedNote = output.note(
-                        "This isn't finished yet. Add the rest, or run it again as it is.",
+                const isBlank = !source.slice(source.lastIndexOf("\n") + 1).trim();
+                if (typeof incomplete === "string") {
+                    unfinishedNote ??= output.note(incomplete);
+                } else if (explicit || isBlank) {
+                    unfinishedNote ??= output.note(
+                        `This isn't finished yet. Add the rest, or ${RUN_ANYWAY[isTouch() ? "touch" : "keyboard"]}`,
                     );
                 }
+                addLine(source, explicit ? source.length : caret);
                 runTypedAhead();
                 return;
             }
@@ -706,10 +810,12 @@
             showInput();
         }
 
-        async function run(source) {
+        async function run(source, { remembers = true } = {}) {
             dropUnfinishedNote();
-            editor.remember(source);
-            if (!engine.history && keepsHistory()) {
+            if (remembers) {
+                editor.remember(source);
+            }
+            if (remembers && !engine.history && keepsHistory()) {
                 // Another tab may have added to it.
                 const stored = settings.get(historyName, []);
                 settings.set(historyName, Repl.addToHistory(stored, source));
@@ -718,7 +824,7 @@
             output.startCommand(source, prompt, continuationPrompt);
             continuation = false;
             announce("");
-            stopFrom = performance.now() + SECOND_TAP_MS;
+            startedAt = performance.now();
             stopped = false;
             setState("running");
             try {
@@ -738,6 +844,11 @@
             runTypedAhead();
         }
 
+        function useCommands(lines) {
+            commands = Repl.createHistory(lines);
+            editor.useHistory(commands);
+        }
+
         function dropUnfinishedNote() {
             unfinishedNote?.remove();
             unfinishedNote = null;
@@ -750,19 +861,46 @@
 
         // Ctrl+C or the stop button.
         function interrupt() {
+            if (searching) {
+                searching = false;
+                editor.setText("");
+                showInput();
+                return;
+            }
             typedAhead = null;
             checking = null;
             stopped = true;
             if (isWorking()) {
+                if (reader && !screenShown) {
+                    editor.erase(); // as the program does with its line
+                }
                 engine.interrupt?.();
-            } else {
-                editor.setText("");
+                return;
+            }
+            if (state === "ready") {
+                output.addCancelled(editor.value, prompt, continuationPrompt);
+            }
+            continuation = false;
+            editor.setText("");
+            showInput();
+        }
+
+        // Ctrl+D, when no program takes it: as in a terminal, it leaves if the
+        // input is empty, and else deletes a character.
+        function endInput() {
+            if (editor.value) {
+                editor.deleteNext();
+            } else if (mayRun()) {
+                run(engine.exit, { remembers: false }).catch(console.error);
             }
         }
 
         function clear() {
             if (!clearButton.disabled) {
-                output.clear(engine.clearNote, { emptyElements: true });
+                output.clear(engine.clearNote, {
+                    emptyElements: true,
+                    examples: state === "ready" ? engine.examples : undefined,
+                });
             }
         }
 
@@ -778,12 +916,33 @@
             }
         }
 
+        // Ctrl+R looks for what is in the input. With an empty one, it is asked
+        // for first; then Enter does the same as Ctrl+R, and doesn't run it.
+        function search() {
+            if (!editor.value) {
+                searching = !searching;
+            } else {
+                const found = editor.search();
+                searching = searching && !found && "failed";
+            }
+            showInput();
+        }
+
         clearButton.addEventListener("click", clear);
         element("form").addEventListener("submit", (event) => {
             event.preventDefault();
-            if (!isWorking() || (maySend() && editor.value)) {
+            const now = performance.now();
+            if (searching) {
+                search();
+            } else if (screenShown) {
+                screen.close();
+            } else if (!isWorking() || (maySend() && editor.value)) {
                 enter({ explicit: true });
-            } else if (performance.now() > stopFrom) {
+            } else if (isAsked()) {
+                if (now > startedAt + SECOND_TAP_MS) {
+                    send(); // an empty line
+                }
+            } else if (now > Math.max(startedAt, sentAt) + SECOND_TAP_MS) {
                 interrupt();
             }
         });
@@ -816,23 +975,44 @@
                 clear();
                 return true;
             }
+            if (searching && (key === "Enter" || key === "Escape")) {
+                if (key === "Enter") {
+                    search();
+                } else {
+                    interrupt();
+                }
+                return true;
+            }
             if (key === "Enter") {
+                // In the middle of several lines it adds one, too.
+                const isInside =
+                    !maySend() && editor.value.includes("\n", editor.caret);
                 if (ctrlKey || metaKey) {
                     enter({ explicit: true });
-                } else if (shiftKey || !enterSends()) {
+                } else if (shiftKey || !enterSends() || isInside) {
                     editor.newline();
+                    explainEnter();
                 } else {
                     enter();
                 }
                 return true;
             }
             const isNamed = plain && key.length > 1;
-            if ((ctrl || isNamed) && onKey?.(key, { ctrl, text: editor.value })) {
+            const { value: text } = editor;
+            if ((ctrl || isNamed) && reader?.onKey?.(key, { ctrl, text })) {
                 editor.erase();
                 return true;
             }
+            if (letter === "d") {
+                endInput();
+                return true;
+            }
             if (letter === "r") {
-                editor.search();
+                search();
+                return true;
+            }
+            if (LINE_KEYS.includes(letter) && !shiftKey) {
+                editor.lineKey(letter);
                 return true;
             }
             if (key === "PageUp" || key === "PageDown") {
@@ -852,6 +1032,17 @@
                 }
             }
             return editor.press({ key, shiftKey });
+        }
+
+        // On touch screens Enter doesn't run anything. Say so once.
+        function explainEnter() {
+            const name = "enterExplained";
+            if (isTouch() && !enterRuns() && mayRun() && !settings.get(name, false)) {
+                settings.set(name, true);
+                output.note(
+                    "Enter adds a line, and the run button runs it. To run with Enter, change that under more.",
+                );
+            }
         }
 
         // Is there only a caret, with some text before it on its line?
@@ -920,12 +1111,32 @@
             }
         }
 
+        // Has the visitor just typed a character while ctrl was held? It can't
+        // be seen earlier: on-screen keyboards don't say which key was pressed.
+        function takeWithCtrl() {
+            const { value, caret } = editor;
+            if (!holdsCtrl || value.length !== lastLength + 1 || !caret) {
+                return false;
+            }
+            holdCtrl(false);
+            editor.replace(caret - 1, caret, "");
+            press({ key: value[caret - 1], ctrlKey: true });
+            return true;
+        }
+
         function onInputChange() {
+            if (takeWithCtrl()) {
+                return;
+            }
+            lastLength = editor.value.length;
             if (screenShown) {
                 passToScreen();
             } else if (!editor.value.trim()) {
                 continuation = false;
                 dropUnfinishedNote();
+            }
+            if (searching === "failed") {
+                searching = true; // for something else
             }
             showInput();
         }
@@ -999,14 +1210,26 @@
             tabLeaves = false;
         });
 
+        function holdCtrl(next) {
+            holdsCtrl = next;
+            element("keys")
+                .querySelector("[aria-pressed]")
+                ?.setAttribute("aria-pressed", String(next));
+        }
+
         function addKeyButton(item) {
-            const { label, key, ctrl, shift, name, id } =
+            const { label, key, ctrl, shift, name, id, holds } =
                 typeof item === "string" ? { label: item } : item;
             const use = () => {
-                if (!key) {
-                    editor.insert(item);
+                if (holds) {
+                    holdCtrl(!holdsCtrl);
                     return;
                 }
+                if (!key) {
+                    editor.insert(item); // takeWithCtrl() sees it
+                    return;
+                }
+                holdCtrl(false);
                 const event = { key, ctrlKey: ctrl, shiftKey: shift };
                 // Where the browser would act by itself, imitate it. This Tab
                 // never leaves the input.
@@ -1024,6 +1247,9 @@
             }
             if (id) {
                 button.id = id;
+            }
+            if (holds) {
+                button.setAttribute("aria-pressed", "false");
             }
 
             // Arrows repeat while they are held down, as on a keyboard.
@@ -1075,8 +1301,13 @@
             get detail() {
                 return engine.restartNote;
             },
-            run: () => global.location.reload(),
+            run: reload,
         };
+
+        function reload() {
+            global.onbeforeunload = null;
+            global.location.reload();
+        }
 
         function applySettings() {
             const size = settings.get("textSize", null);
@@ -1122,7 +1353,7 @@
             if (!keepHistoryBox.checked) {
                 settings.forget("history");
                 settings.forget("draft");
-                editor.setHistory([]);
+                useCommands([]);
             }
         });
 
@@ -1175,6 +1406,9 @@
                     ...actions.filter(({ danger }) => danger),
                 ].map(createActionButton),
             );
+            element("help-title").textContent = isTouch()
+                ? "With a keyboard"
+                : "Keys";
             element("help").replaceChildren(
                 ...[...new Map([...keyHelp(), ...engine.help])].flatMap(([keys, effect]) => {
                     const term = document.createElement("dt");
@@ -1195,7 +1429,7 @@
                 ["Shift+Enter", "New line"],
                 ["Ctrl+Enter", "Run"],
                 ["↑ ↓", "Earlier commands"],
-                ["Ctrl+R", "Find what you typed in earlier commands"],
+                ["Ctrl+R", "Find an earlier command"],
                 ["Tab", engine.complete ? "Complete, or indent" : "Indent"],
                 ["Esc, then Tab", "Leave the input"],
                 [
@@ -1204,10 +1438,38 @@
                         ? "Stop the command, or empty the input"
                         : "Empty the input",
                 ],
+                ["Ctrl+D", "End the input of a program, or leave it"],
+                ["Ctrl+U Ctrl+K", "Delete up to the caret, or after it"],
                 ["Ctrl+L", "Clear"],
                 ["PgUp PgDn", "Scroll the output"],
             ];
         }
+
+        // Files that are dropped on the console. Without this the browser would
+        // open them, and leave the page.
+        replEl.addEventListener("dragover", (event) => {
+            if (event.dataTransfer.types.includes("Files")) {
+                event.preventDefault();
+                replEl.toggleAttribute("data-drop", Boolean(engine.addFiles));
+            }
+        });
+        replEl.addEventListener("dragleave", ({ relatedTarget }) => {
+            if (!replEl.contains(relatedTarget)) {
+                replEl.removeAttribute("data-drop");
+            }
+        });
+        replEl.addEventListener("drop", (event) => {
+            const files = [...event.dataTransfer.files];
+            replEl.removeAttribute("data-drop");
+            if (files.length === 0) {
+                return; // text, for the input
+            }
+            event.preventDefault();
+            const mayAct = (state === "ready" || state === "running") && !acting;
+            if (engine.addFiles && mayAct) {
+                act({ run: () => engine.addFiles(files) }).then(returnToInput);
+            }
+        });
 
         element("more").addEventListener("click", openPanel);
         element("close").addEventListener("click", () => panelEl.close());
@@ -1247,13 +1509,16 @@
                 showInput();
             },
             suggest,
-            takeInput(text, key = null) {
-                if (text) {
+            takeInput(next) {
+                if (next) {
                     putTypedAheadAside();
                 }
-                onText = text;
-                onKey = key;
+                reader = next;
+                editor.useHistory(next ? (next.history ?? noHistory) : commands);
                 showState();
+            },
+            get commandHistory() {
+                return commands;
             },
 
             addScreen(added) {
@@ -1282,6 +1547,7 @@
             },
 
             isTouch,
+            reload,
             onResize(listener) {
                 resizeListeners.push(listener);
             },
@@ -1325,7 +1591,7 @@
                 return; // it died meanwhile
             }
             if (engine.history) {
-                editor.setHistory(engine.history());
+                useCommands(engine.history());
             }
             output.welcome(engine.welcome(), engine.examples);
             setState("ready");
@@ -1337,14 +1603,12 @@
         function askToStart() {
             const line = output.note(
                 `${title} runs in your browser. The first start downloads ${engine.downloadSize}.`,
-                {
-                    label: "start",
-                    onClick: () => {
-                        line.remove();
-                        start();
-                    },
-                },
+                { label: "start", onClick: () => startNow() },
             );
+            startNow = () => {
+                line.remove();
+                start();
+            };
             setState("waiting");
         }
 
@@ -1363,12 +1627,12 @@
         }).observe(outputEl);
 
         trackVisibleArea();
-        setUpWidth(element("width"), replEl.parentElement);
+        setUpWidth(element("width"), replEl.parentElement, focusInput);
         keepHistoryBox.parentElement.hidden = Boolean(engine.history);
         applySettings();
 
         if (keepsHistory()) {
-            editor.setHistory(settings.get(historyName, []));
+            useCommands(settings.get(historyName, []));
             editor.setText(settings.get(draftName, ""));
         }
         if (!isTouch()) {

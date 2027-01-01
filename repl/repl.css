@@ -127,6 +127,10 @@ html:has(.page-repl) {
     transition: color 0.2s ease;
 }
 
+.repl .repl-key[aria-pressed="true"] {
+    color: var(--accent);
+}
+
 .repl .repl-button {
     min-height: 2.2rem;
     padding: 0 0.9rem;
@@ -236,6 +240,12 @@ html:has(.page-repl) {
 .repl-nowrap .repl-block {
     white-space: pre;
     overflow-wrap: normal;
+}
+
+/* What went wrong has to be readable without scrolling sideways. */
+.repl-nowrap .repl-block:is(.repl-stderr, .repl-notice) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 .repl .repl-table {
@@ -448,6 +458,17 @@ html:has(.page-repl) {
     min-width: 4rem;
     min-height: 1.75rem;
     padding: 0 0.7rem;
+}
+
+/* A program asks for a password. */
+.repl[data-secret] .repl-input {
+    -webkit-text-security: disc;
+}
+
+/* Files are held over the console. */
+.repl[data-drop] .repl-console {
+    outline: 2px dashed var(--accent);
+    outline-offset: -6px;
 }
 
 .repl-keys {
@@ -688,6 +709,9 @@ html:has(.page-repl) {
         overflow-x: auto;
         touch-action: pan-x;
         scrollbar-width: none;
+        /* There are more keys to the right. */
+        padding-right: 1.5rem;
+        mask-image: linear-gradient(to left, transparent, #000 1.5rem);
     }
 
     .repl .repl-key {

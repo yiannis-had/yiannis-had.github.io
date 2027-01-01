@@ -21,10 +21,12 @@
 
     const Repl = (global.Repl ??= {});
 
-    // What one command can print. Errors get a little more, so that one that
-    // follows a result that was too long is still shown.
+    // What one command can print. Of more than that the end is shown too, once
+    // the command is over: that is where the result or the error is.
     const MAX_COMMAND_CHARS = 500_000;
-    const ERROR_RESERVE = 10_000;
+    const MAX_END_CHARS = 20_000;
+    // What is kept of its errors, to find the last line.
+    const MAX_ERROR_CHARS = 10_000;
     // What the page keeps. The oldest blocks go first.
     const MAX_OUTPUT_CHARS = 1_000_000;
 
@@ -72,7 +74,13 @@
         // What a command has printed, or what came between two commands.
         const newRun = () => ({
             chars: 0,
-            truncated: false,
+            // The note that something is missing.
+            truncated: null,
+            // The last of what was too much: { text, kind }, and how many
+            // characters that is, and was.
+            end: [],
+            endChars: 0,
+            leftOut: 0,
             elements: [],
             errors: "",
         });
@@ -178,12 +186,10 @@
         /* ------------------------------------------------------------------ */
 
         function write(text, kind = "stdout") {
-            const isError = kind === "stderr";
-            const limit = MAX_COMMAND_CHARS + (isError ? ERROR_RESERVE : 0);
-            const shown = text.slice(0, Math.max(0, limit - run.chars));
+            const shown = text.slice(0, MAX_COMMAND_CHARS - run.chars);
             run.chars += shown.length;
-            if (isError) {
-                run.errors = (run.errors + shown).slice(-ERROR_RESERVE);
+            if (kind === "stderr") {
+                run.errors = (run.errors + text).slice(-MAX_ERROR_CHARS);
             }
             if (shown) {
                 const last = pending.at(-1);
@@ -195,15 +201,54 @@
                 changed();
             }
             if (shown.length < text.length) {
-                markTruncated();
+                run.truncated ??= note(
+                    "This is too long to show. The end follows when the command is over.",
+                );
+                keepEnd(text.slice(shown.length), kind);
             }
         }
 
-        function markTruncated() {
-            if (!run.truncated) {
-                run.truncated = true;
-                note("The rest is too long to show and was left out.");
+        function keepEnd(text, kind) {
+            const last = run.end.at(-1);
+            if (last?.kind === kind) {
+                last.text += text;
+            } else {
+                run.end.push({ text, kind });
             }
+            run.leftOut += text.length;
+            run.endChars += text.length;
+            // Not at every write, which would take long.
+            if (run.endChars > 2 * MAX_END_CHARS) {
+                cutEnd();
+            }
+        }
+
+        function cutEnd() {
+            while (run.endChars > MAX_END_CHARS) {
+                const [first] = run.end;
+                const cut = Math.min(first.text.length, run.endChars - MAX_END_CHARS);
+                first.text = first.text.slice(cut);
+                run.endChars -= cut;
+                if (!first.text) {
+                    run.end.shift();
+                }
+            }
+        }
+
+        function showEnd() {
+            if (run.end.length === 0) {
+                return;
+            }
+            cutEnd();
+            const missing = run.leftOut - run.endChars;
+            run.truncated.textContent = `${missing.toLocaleString("en")} characters are left out here.`;
+            run.truncated.hidden = missing === 0;
+            pending.push(...run.end);
+            flush();
+        }
+
+        function markTruncated() {
+            run.truncated ??= note("The rest is too long to show and was left out.");
         }
 
         // A dim line, or with kind "problem" one in the colour of errors, with
@@ -284,19 +329,31 @@
                     typeof part === "string" ? part : create("code", "", part.code),
                 );
             }
+            intro.push(line);
+            addExamples(examples);
+        }
+
+        function addExamples(examples) {
             const list = addBlock("examples");
             for (const text of examples) {
                 list.append(
                     createButton("repl-action", text, () => onReuse(text)),
                 );
             }
-            intro.push(line, list);
+            intro.push(list);
             changed();
         }
 
         /* ------------------------------------------------------------------ */
         /* Commands                                                            */
         /* ------------------------------------------------------------------ */
+
+        // A command that was dropped with Ctrl+C, as a terminal shows it.
+        function addCancelled(source, prompt, continuationPrompt) {
+            addEcho(source, prompt, continuationPrompt, "^C");
+            following = true;
+            changed();
+        }
 
         function startCommand(source, prompt, continuationPrompt) {
             flush();
@@ -316,6 +373,7 @@
         // the errors that the command printed, if any.
         function endCommand() {
             flush();
+            showEnd();
             const { errors } = run;
             run = newRun();
             block = null;
@@ -335,13 +393,13 @@
             }
         }
 
-        function addEcho(source, prompt, continuationPrompt) {
+        function addEcho(source, prompt, continuationPrompt, ending = "") {
             const echo = addBlock("echo");
             const code = create("span", "repl-source");
             // The blank line that ends a block isn't worth showing.
             const lines = source.trimEnd().split("\n");
             lines.forEach((text, index) => {
-                const end = index < lines.length - 1 ? "\n" : "";
+                const end = index < lines.length - 1 ? "\n" : ending;
                 const line = create("span", "", text + end);
                 // Drawn by the CSS, so that it is never copied.
                 line.dataset.prompt = index === 0 ? prompt : continuationPrompt;
@@ -360,7 +418,7 @@
             for (const button of tools.children) {
                 button.tabIndex = -1;
             }
-            echo.append(code, tools);
+            echo.append(code, ...(source.trim() ? [tools] : []));
         }
 
         /* ------------------------------------------------------------------ */
@@ -396,9 +454,10 @@
 
         // The elements that an engine may still be filling stay in the page.
         // The visitor's own clear empties them; the engine's own does not,
-        // since it knows what is in them.
-        function clear(text, { emptyElements = false } = {}) {
+        // since it knows what is in them. examples: what to offer again.
+        function clear(text, { emptyElements = false, examples } = {}) {
             flush();
+            intro = [];
             const live = run.elements.filter((node) => node.isConnected);
             const removed = [...element.children].flatMap((node) => {
                 if (!live.includes(node)) {
@@ -412,18 +471,22 @@
                 return past;
             });
             // What is gone makes room for more.
-            run.chars = 0;
-            run.truncated = false;
+            Object.assign(run, { ...newRun(), elements: run.elements });
             following = true;
             element.replaceChildren();
             const cleared = note(text, {
                 label: "undo",
                 onClick: () => {
                     cleared.replaceWith(...removed);
+                    intro.forEach((node) => node.remove());
+                    intro = [];
                     changed();
                 },
             });
             undoButton = cleared.lastChild;
+            if (examples) {
+                addExamples(examples);
+            }
             element.append(...live);
         }
 
@@ -442,6 +505,7 @@
             addSteps,
             failSteps,
             welcome,
+            addCancelled,
             startCommand,
             endCommand,
             clear,

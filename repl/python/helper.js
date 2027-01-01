@@ -36,11 +36,14 @@
         _repl: String.raw`
 import ast
 import asyncio
+import builtins
 import codeop
+import contextlib
 import io
 import itertools
 import pathlib
 import re
+import rlcompleter
 import shlex
 import shutil
 import signal
@@ -74,10 +77,28 @@ def can_wait():
     """Can this code be suspended?
 
     Not when JavaScript has called it directly. And not under pdb, which would
-    step into the event loop meanwhile.
+    step into the event loop meanwhile: see without_debugger().
     """
     debugger = sys.gettrace() or sys.monitoring.get_tool(sys.monitoring.DEBUGGER_ID)
     return can_run_sync() and not debugger
+
+
+@contextlib.contextmanager
+def without_debugger():
+    """Hides what runs meanwhile from pdb, whichever way it follows the code."""
+    monitoring = sys.monitoring
+    tool = monitoring.DEBUGGER_ID
+    trace = sys.gettrace()
+    events = monitoring.get_events(tool) if monitoring.get_tool(tool) else 0
+    sys.settrace(None)
+    if events:
+        monitoring.set_events(tool, 0)
+    try:
+        yield
+    finally:
+        if events:
+            monitoring.set_events(tool, events)
+        sys.settrace(trace)
 
 
 def wait(awaitable):
@@ -150,7 +171,11 @@ class Console(io.RawIOBase):
     def readinto(self, buffer):
         if not self.unread:
             # A line with its line break, or nothing at the end of the input.
-            line = wait(page.readLine()) if can_wait() else page.askForLine()
+            if can_run_sync():
+                with without_debugger():
+                    line = wait(page.readLine())
+            else:
+                line = page.askForLine()
             self.unread = line.encode()
         count = min(len(buffer), len(self.unread))
         buffer[:count] = self.unread[:count]
@@ -216,6 +241,11 @@ async def pip(arguments):
         raise PipError("Stopped.") from None
     except Exception as error:
         reason = str(error).partition("\n")[0]
+        if not page.isOnline():
+            reason = "You seem to be offline."
+        elif isinstance(error, ModuleNotFoundError) and error.name == "micropip":
+            # loadPackage() doesn't raise.
+            reason = "The installer, micropip, can't be downloaded."
         raise PipError(f"Couldn't install {' '.join(packages)}: {reason}") from None
 
 
@@ -257,6 +287,27 @@ def needs_more(source, explicit):
     return is_block and not ends_blank and not explicit
 
 
+def complete(text):
+    """The start of the name that text ends with, and the names it can become.
+
+    None if it doesn't end with a name.
+    """
+    word = re.search(r"[\w.]*$", text)[0]
+    if not word:
+        return None
+    completer = rlcompleter.Completer(vars(__main__))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        find = completer.attr_matches if "." in word else completer.global_matches
+        names = [name.rpartition(".")[2].rstrip() for name in find(word)]
+    return word.rpartition(".")[2], names
+
+
+# matplotlib's own code causes it when a figure is saved, and the visitor can't
+# do anything about it.
+warnings.filterwarnings("ignore", r"The [xy] parameter as float was deprecated")
+
+
 async def execute(source):
     global command
     command = asyncio.current_task()
@@ -267,6 +318,9 @@ async def execute(source):
     lines, source = split_pip(source)
     for arguments in lines:
         await pip(arguments)
+    name = source.strip()
+    if name in ("exit", "quit") and name not in vars(__main__):
+        builtins.exit()  # as Python's own prompt does
     filename = f"{INPUT}{next(numbers)}"
     value = await eval_code_async(source, vars(__main__), filename=filename)
     sys.displayhook(value)

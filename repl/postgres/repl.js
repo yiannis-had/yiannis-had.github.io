@@ -150,8 +150,12 @@
                 throw new Error("Postgres isn't running.");
             }
             canStop = true;
+            const hadFailed = status === "E";
             try {
                 await task();
+                if (status === "E" && !hadFailed) {
+                    ui.note("The transaction has failed. End it with rollback; to go on.");
+                }
             } catch (error) {
                 if (error !== STOPPED && error !== BROKEN) {
                     throw error;
@@ -510,13 +514,11 @@
         }
     }
 
-    const openFile = {
-        label: "Open a .sql file",
-        detail: "Runs it in the database you are connected to",
-        async run() {
-            const [file] = await Repl.pickFiles();
-            if (!file) {
-                return;
+    async function runFiles(files) {
+        for (const file of files) {
+            if (!file.name.endsWith(".sql")) {
+                ui.note(`Can't open ${file.name}. Only .sql files work here.`);
+                continue;
             }
             await inTurn(async () => {
                 ui.note(`Running ${file.name}…`);
@@ -529,7 +531,13 @@
                     `Ran ${file.name}. Statements: ${statements}, errors: ${errors}.`,
                 );
             });
-        },
+        }
+    }
+
+    const openFile = {
+        label: "Open a .sql file",
+        detail: "Runs it in the database you are connected to",
+        run: async () => runFiles(await Repl.pickFiles()),
     };
 
     const exportDatabase = {
@@ -567,9 +575,53 @@
                 request.onsuccess = resolve;
                 request.onerror = () => reject(request.error);
             });
-            global.location.reload();
+            ui.reload();
         },
     };
+
+    /* --------------------------------------------------------------------- */
+    /* Completion                                                            */
+    /* --------------------------------------------------------------------- */
+
+    // The visitor's tables and columns, and the words of SQL.
+    const LIST_NAMES = `
+        with relations as (
+            select c.oid, c.relname
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+        )
+        select quote_ident(relname), 'name' from relations
+        union
+        select quote_ident(attname), 'name'
+        from pg_attribute join relations on oid = attrelid
+        where attnum > 0 and not attisdropped
+        union
+        select word, 'word' from pg_get_keywords()`;
+
+    async function complete(text, caret) {
+        const [typed] = /[\w$]*$/.exec(text.slice(0, caret));
+        if (!typed) {
+            return null;
+        }
+        let rows = [];
+        // In a failed transaction there are no answers.
+        if (status !== "E") {
+            await inTurn(async () => {
+                [{ rows = [] }] = await query(LIST_NAMES);
+            });
+        }
+        // After \d only names make sense.
+        const isCommand = /^\s*\\\S+\s/.test(text);
+        const isUpper = typed === typed.toUpperCase();
+        return Repl.completeName(
+            typed,
+            rows
+                .filter(([, kind]) => kind === "name" || !isCommand)
+                .map(([name, kind]) =>
+                    kind === "word" && isUpper ? name.toUpperCase() : name,
+                ),
+        );
+    }
 
     /* --------------------------------------------------------------------- */
     /* Engine                                                                */
@@ -622,6 +674,9 @@
         }
     }
 
+    const NO_WHERE =
+        "Without a where this changes every row. Add one, or end it with a semicolon.";
+
     Repl.createConsole({
         name: "postgres",
         prompt: "postgres=#",
@@ -637,9 +692,9 @@
         },
         meta: 'built with <a href="https://pglite.dev/" target="_blank" rel="noopener noreferrer">PGlite</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
         keys: [
-            ";", "'", "(", ")", "*", "=", ",", "_", '"', "\\", "<", ">", "%",
-            { label: "ctrl+c", key: "c", ctrl: true },
+            "\\", ";", "*", "=", "'", '"', "_", "%", "<", ">", "|", "$",
         ],
+        exit: "\\q",
         examples: [
             "create table notes (id serial primary key, body text);",
             "insert into notes (body) values ('hello') returning *;",
@@ -667,7 +722,12 @@
                 " lists the commands.",
             ];
         },
-        isIncomplete: sql.isUnfinished,
+        // A forgotten where can't be undone. Run and Ctrl+Enter mean it.
+        isIncomplete: (source, { explicit }) =>
+            sql.isUnfinished(source) ||
+            (!explicit && sql.changesEveryRow(source) && NO_WHERE),
+        complete,
+        addFiles: runFiles,
         run: (source) => inTurn(() => runScript(source)),
         interrupt,
     });

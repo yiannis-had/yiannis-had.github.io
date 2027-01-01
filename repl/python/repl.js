@@ -44,6 +44,9 @@
     // in the browser's dialog.
     let printed = "";
 
+    // What was entered for input(), pdb and the like.
+    const answers = Repl.createHistory();
+
     // python.stop() needs a command that has begun. One that hasn't is told in
     // begin() that the visitor has already stopped it.
     let hasBegun = true;
@@ -56,6 +59,7 @@
         },
 
         note: (text) => ui.note(text),
+        isOnline: () => navigator.onLine,
 
         // One turn of the event loop. A timer would be simpler, but takes a
         // second when the tab is hidden.
@@ -74,16 +78,18 @@
                     ui.write(text);
                     resolve(text);
                 };
-                ui.takeInput(
-                    (line) => finish(`${line}\n`),
-                    (key, { ctrl, text }) => {
+                ui.takeInput({
+                    asks: true,
+                    history: answers,
+                    onText: (line) => finish(`${line}\n`),
+                    onKey(key, { ctrl, text }) {
                         const isEnd = ctrl && key === "d" && !text;
                         if (isEnd) {
                             finish("");
                         }
                         return isEnd;
                     },
-                );
+                });
             }),
 
         // For browsers in which Python can't wait.
@@ -252,8 +258,11 @@
         return `${Number(size.toPrecision(2))} ${unit}`;
     }
 
-    async function addFiles() {
-        for (const file of await Repl.pickFiles({ multiple: true })) {
+    async function addFiles(files) {
+        if (!python) {
+            return;
+        }
+        for (const file of files) {
             const data = new Uint8Array(await file.arrayBuffer());
             runtime.FS.writeFile(`${HOME}/${file.name}`, data);
             const name = JSON.stringify(file.name);
@@ -313,9 +322,10 @@
         restartNote: "Variables and packages are lost, kept files are not.",
         meta: 'built with <a href="https://pyodide.org/" target="_blank" rel="noopener noreferrer">Pyodide</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
         keys: [
-            "(", ")", "[", "]", "{", "}", ":", "=", "_", '"', "'", ".", ",", "#",
             { label: "ctrl+d", key: "d", ctrl: true },
+            ":", "=", "_", '"', "'", "#", "{", "}", "*", "%", "<", ">", "\\",
         ],
+        exit: "exit()",
         examples: [
             "[n * n for n in range(10)]",
             'input("What is your name? ")',
@@ -324,7 +334,6 @@
         help: [
             ["Ctrl+Enter", "Run, without waiting for a blank line"],
             ["%pip install", "Install packages from PyPI, for this visit"],
-            ["Ctrl+D", "End the input that a program asks for"],
         ],
         get actions() {
             return python
@@ -332,7 +341,8 @@
                       {
                           label: "Add files",
                           detail: "For open() and import",
-                          run: addFiles,
+                          run: async () =>
+                              addFiles(await Repl.pickFiles({ multiple: true })),
                       },
                       ...fileActions(),
                   ]
@@ -355,6 +365,11 @@
         },
         welcome: () => welcome,
         isIncomplete: (source, { explicit }) => python.needs_more(source, explicit),
+        async complete(text, caret) {
+            const found = python.complete(text.slice(0, caret))?.toJs();
+            return found ? Repl.completeName(...found) : null;
+        },
+        addFiles,
         async run(source) {
             hasBegun = false;
             stopEarly = false;

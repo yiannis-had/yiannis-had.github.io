@@ -4,7 +4,7 @@
  * copy like the output of the other REPLs. xterm.js itself is only visible
  * while a full-screen program (vi, top) runs.
  *
- *   Repl.createTerminal(ui, { onInput, onMarker, onResize })
+ *   Repl.createTerminal(ui, { onInput, onMarker, onResize, onClose })
  *       Loads xterm.js and resolves to the terminal.
  *
  *     ui                    of the console, see console.js
@@ -12,6 +12,7 @@
  *                           a program that asks the terminal something
  *     onMarker(text)        the shell sent the invisible OSC 133 ; text
  *     onResize(cols, rows)  programs have to be told
+ *     onClose()             the visitor wants to end the full-screen program
  *
  * It returns:
  *
@@ -175,7 +176,7 @@
 
     Repl.createTerminal = async function createTerminal(
         ui,
-        { onInput, onMarker, onResize },
+        { onInput, onMarker, onResize, onClose },
     ) {
         // The styles have to be there before xterm.js measures its text.
         await Promise.all([
@@ -190,7 +191,13 @@
         const terminalEl = document.createElement("div");
         terminalEl.style.cssText = "height: 100%; overflow: hidden;";
         screenEl.append(terminalEl);
-        ui.addScreen({ element: screenEl, focus, key: pressKey, edit });
+        ui.addScreen({
+            element: screenEl,
+            focus,
+            key: pressKey,
+            edit,
+            close: onClose,
+        });
 
         const terminal = new global.Terminal({
             allowTransparency: true,
