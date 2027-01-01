@@ -363,6 +363,7 @@ cat &lt;&lt;EOF > "$HOME/Library/Application Support/iTerm2/DynamicProfiles/defa
 EOF
 
 defaults write com.googlecode.iterm2 PromptOnQuit -bool false
+defaults write com.googlecode.iterm2 QuitWhenAllWindowsClosed -bool true
 defaults write com.googlecode.iterm2 OnlyWhenMoreTabs -bool false
 defaults write com.googlecode.iterm2 TabViewType -int 0
 defaults write com.googlecode.iterm2 "Default Bookmark Guid" -string "$GUID"
