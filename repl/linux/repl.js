@@ -28,6 +28,8 @@
     // old one may still be in caches, and its size here.
     const IMAGE_NAME = "debian-13.7.erofs";
     const IMAGE_BYTES = 77_791_232;
+    // Of the kernel when unpacked, only for the progress.
+    const KERNEL_BYTES = 13_346_400;
     const IMAGE_URL = new URL(IMAGE_NAME, global.location.href).href;
     // For a page opened from disk, or served without the image.
     const SITE_IMAGE_URL = `https://www.yiannis.cy/repl/linux/${IMAGE_NAME}`;
@@ -937,9 +939,10 @@ END
 
     async function start(consoleUi) {
         ui = consoleUi;
-        const [load, startUp, open] = ui.steps([
+        const [load, loadKernel, startUp, open] = ui.steps([
             `Download unkernel ${SHORT_VERSION} and xterm.js from cdn.jsdelivr.net`,
-            "Download the kernel (5 MB) and Debian's boot files (16 MB), then boot",
+            "Download the kernel (5 MB)",
+            "Download Debian's boot files (16 MB) and boot",
             "Start a shell",
         ]);
 
@@ -955,17 +958,23 @@ END
         ]);
         load.done(`Downloaded unkernel ${SHORT_VERSION} and xterm.js`);
 
-        startUp.start();
+        loadKernel.start();
         image = await findImage();
         const claim = await Repl.claimStorage("linux");
         ownsDisk = claim === "ours";
         try {
-            await boot(({ stage, loaded }) => {
-                if (stage === "download") {
-                    startUp.progress(`${(loaded / 1e6).toFixed(1)} MB`);
+            await boot(({ stage, what, loaded, done }) => {
+                if (stage !== "download" || what !== "kernel") {
+                    return;
+                }
+                const share = Math.floor((100 * loaded) / KERNEL_BYTES);
+                loadKernel.progress(`${Math.min(99, share)}%`);
+                if (done) {
+                    loadKernel.done("Downloaded the kernel");
+                    startUp.start();
                 }
             });
-            startUp.done("Downloaded the kernel and booted Debian GNU/Linux");
+            startUp.done("Booted Debian GNU/Linux");
             open.start();
             await openShell();
         } catch (error) {
@@ -1011,7 +1020,7 @@ END
         continuationPrompt: ">",
         inputLabel: "Shell command",
         indentAfter: /(?:(?:^|[\s;])(?:then|do|else)|\bcase\s.*\sin|[{(])[ \t]*$/,
-        downloadSize: "about 20 MB",
+        downloadSize: "about 21 MB",
         clearNote: "Cleared. Files and variables from this session are still there.",
         restartNote: "Files and packages stay, programs and variables don't.",
         meta: 'built with <a href="https://github.com/pithings/unkernel" target="_blank" rel="noopener noreferrer">unkernel</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
@@ -1019,7 +1028,7 @@ END
             { label: "ctrl", holds: true },
             { label: "esc", key: "Escape" },
             { label: "ctrl+d", key: "d", ctrl: true },
-            "/", "-", "|", "~", "$", ">", "&", "*", "\\",
+            "|", "~", ">", "*",
         ],
         exit: "exit",
         examples: ["ls -la /", "cat /etc/os-release", "top", "apt install git"],

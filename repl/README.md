@@ -52,6 +52,10 @@ Copy one of the `index.html` files, write a `repl.js` that calls
     workflow reads it), and `IMAGE_NAME` and `IMAGE_BYTES` for the new image
   - in `.github/workflows/deploy-to-gh-pages.yml`: `IMAGE` and `SHA256`
 
+The sizes that the pages mention, in `repl/index.html` and in each `repl.js`,
+are what a first visit transfers, compressed. Measure them again after an
+update.
+
 The disk image (78 MB) is not in the repository. The deploy workflow downloads
 it from unkernel's GitHub release, checks its hash and publishes it with the
 site. That is the only check: the browser doesn't verify the image again, and

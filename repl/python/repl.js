@@ -188,7 +188,7 @@
         download.start();
         await Repl.loadScript(`${baseUrl}pyodide.js`);
         await downloadLargeFiles(baseUrl, download);
-        download.done();
+        download.done(`Downloaded Pyodide ${version}`);
 
         start.start();
         runtime = await global.loadPyodide({
@@ -323,7 +323,7 @@
         meta: 'built with <a href="https://pyodide.org/" target="_blank" rel="noopener noreferrer">Pyodide</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
         keys: [
             { label: "ctrl+d", key: "d", ctrl: true },
-            ":", "=", "_", '"', "'", "#", "{", "}", "*", "%", "<", ">", "\\",
+            "=", "_", "{", "}",
         ],
         exit: "exit()",
         examples: [

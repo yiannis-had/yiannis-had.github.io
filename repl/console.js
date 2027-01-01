@@ -25,6 +25,8 @@
  *                       pressed, such as { label: "ctrl+d", key: "d", ctrl:
  *                       true }. { label: "ctrl", holds: true } makes the next
  *                       key one with Ctrl, also from the on-screen keyboard.
+ *                       Only what is hard to reach on a phone: nothing from
+ *                       the first page of symbols of its keyboard.
  *   exit                The command that Ctrl+D runs when the input is empty.
  *   examples            [text]. Offered under the welcome line. A click puts
  *                       one into the input, and never runs it.

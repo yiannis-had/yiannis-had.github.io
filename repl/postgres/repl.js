@@ -638,7 +638,7 @@
         ]);
         downloading.start();
         runtime = await downloadRuntime((share) =>
-            downloading.progress(`${Math.round(100 * share)} %`),
+            downloading.progress(`${Math.round(100 * share)}%`),
         );
         downloading.done(`Downloaded PGlite ${PGLITE_VERSION}`);
 
@@ -691,9 +691,7 @@
                 : "This tab's tables are only in memory, and go.";
         },
         meta: 'built with <a href="https://pglite.dev/" target="_blank" rel="noopener noreferrer">PGlite</a> · runtime from <a href="https://www.jsdelivr.com/" target="_blank" rel="noopener noreferrer">jsDelivr</a>',
-        keys: [
-            "\\", ";", "*", "=", "'", '"', "_", "%", "<", ">", "|", "$",
-        ],
+        keys: ["\\", "=", "*", "_"],
         exit: "\\q",
         examples: [
             "create table notes (id serial primary key, body text);",
